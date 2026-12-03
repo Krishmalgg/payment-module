@@ -39,6 +39,9 @@ public class PaymentGatewayResolverTests
         public Task<RefundResult> RefundAsync(
             string providerRefId, decimal? amount, string currency, string description, CancellationToken ct) =>
             Task.FromResult(new RefundResult(true, "COMPLETED", "ref", null));
+
+        public Task<TransactionStatusResult> GetTransactionStatus(string orderId, CancellationToken ct) =>
+            Task.FromResult(TransactionStatusResult.NotFound(orderId));
     }
 
     private static PaymentGatewayResolver Build(string defaultProvider, params string[] providers) =>

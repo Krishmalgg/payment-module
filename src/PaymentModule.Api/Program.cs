@@ -172,8 +172,16 @@ builder.Services.AddSingleton<PaymentModule.Infrastructure.Communication.Core.Pr
 builder.Services.AddTransient<PaymentModule.Infrastructure.Communication.Core.Producers.HttpProducer>();
 builder.Services.AddSingleton<PaymentModule.Infrastructure.Communication.Core.Factory.ProducerFactory>();
 
+// Reconciliation — asks providers what happened to payments whose notification never
+// arrived. Without it, a lost webhook leaves a payment PENDING forever.
+builder.Services.Configure<PaymentModule.Application.Common.Configuration.ReconciliationOptions>(
+    builder.Configuration.GetSection("Reconciliation"));
+builder.Services.AddScoped<PaymentModule.Application.Features.Payments.Reconciliation.IReconciliationService,
+    PaymentModule.Application.Features.Payments.Reconciliation.ReconciliationService>();
+
 // Background Services
 builder.Services.AddHostedService<OutboxBackgroundService>();
+builder.Services.AddHostedService<ReconciliationBackgroundService>();
 
 var communicationMode = builder.Configuration["PaymentServer:CommunicationMode"] ?? "RabbitMq";
 if (string.Equals(communicationMode, "RabbitMq", StringComparison.OrdinalIgnoreCase))

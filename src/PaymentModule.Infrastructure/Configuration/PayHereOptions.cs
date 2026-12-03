@@ -18,6 +18,9 @@ public class PayHereOptions
     public string ChargeUrl { get; set; } = string.Empty;
     public string OAuthTokenUrl { get; set; } = string.Empty;
     public string RefundUrl { get; set; } = string.Empty;
+
+    /// <summary>Payment Retrieval API, used by reconciliation to ask what actually happened.</summary>
+    public string SearchUrl { get; set; } = "https://sandbox.payhere.lk/merchant/v1/payment/search";
 }
 
 

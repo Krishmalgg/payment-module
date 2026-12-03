@@ -238,6 +238,143 @@ public class PayHereAdapter : IPaymentGateway
             RawStatus: statusCode));
     }
 
+    // ── Status query (reconciliation) ────────────────────────────────────────
+
+    /// <summary>
+    /// PayHere Payment Retrieval API: GET /merchant/v1/payment/search?order_id=...
+    /// Uses the same OAuth token as charge and refund.
+    ///
+    /// Response shape:
+    ///   { "status": 1,  "msg": "...", "data": [ { ... } ] }   -> found
+    ///   { "status": -1, "msg": "No payments found", "data": null } -> genuinely no record
+    /// </summary>
+    public async Task<TransactionStatusResult> GetTransactionStatus(string orderId, CancellationToken ct)
+    {
+        try
+        {
+            var accessToken = await GetAccessTokenAsync(ct);
+            var uri = $"{_options.SearchUrl}?order_id={Uri.EscapeDataString(orderId)}";
+
+            var response = await _pipeline.ExecuteAsync(async token =>
+            {
+                var request = new HttpRequestMessage(HttpMethod.Get, uri)
+                {
+                    Headers = { { "Authorization", $"Bearer {accessToken}" } }
+                };
+
+                var res = await _httpClient.SendAsync(request, token);
+
+                if ((int)res.StatusCode >= 500 || res.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
+                {
+                    res.EnsureSuccessStatusCode();
+                }
+
+                return res;
+            }, ct);
+
+            var content = await response.Content.ReadAsStringAsync(ct);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("PayHere search failed for {OrderId}: HTTP {Code}", orderId, response.StatusCode);
+                return TransactionStatusResult.Failed(orderId, $"HTTP {response.StatusCode}");
+            }
+
+            using var doc = JsonDocument.Parse(content);
+            var root = doc.RootElement;
+
+            // status != 1 means PayHere has no record. That is an answer, not a failure.
+            if (!root.TryGetProperty("status", out var statusEl) || statusEl.GetInt32() != 1)
+            {
+                var msg = root.TryGetProperty("msg", out var m) ? m.GetString() : null;
+                _logger.LogInformation("PayHere has no record for {OrderId}: {Msg}", orderId, msg);
+                return TransactionStatusResult.NotFound(orderId);
+            }
+
+            if (!root.TryGetProperty("data", out var data)
+                || data.ValueKind != JsonValueKind.Array
+                || data.GetArrayLength() == 0)
+            {
+                return TransactionStatusResult.NotFound(orderId);
+            }
+
+            var item = data[0];
+
+            // PayHere reports the outcome as a numeric status_code, and in some responses
+            // as a textual status. Prefer the numeric form; fall back to the text.
+            string? raw = null;
+            PaymentStatus mapped;
+
+            if (item.TryGetProperty("status_code", out var sc) && sc.ValueKind == JsonValueKind.Number)
+            {
+                raw = sc.GetInt32().ToString(CultureInfo.InvariantCulture);
+                mapped = MapStatus(raw);
+            }
+            else if (item.TryGetProperty("status", out var st) && st.ValueKind == JsonValueKind.String)
+            {
+                raw = st.GetString();
+                mapped = MapTextualStatus(raw);
+            }
+            else
+            {
+                _logger.LogWarning("PayHere search for {OrderId} returned no status field.", orderId);
+                return TransactionStatusResult.Failed(orderId, "No status field in response");
+            }
+
+            decimal? amount = item.TryGetProperty("amount", out var amt)
+                ? amt.ValueKind switch
+                {
+                    JsonValueKind.Number => amt.GetDecimal(),
+                    JsonValueKind.String => decimal.TryParse(amt.GetString(), NumberStyles.Any,
+                        CultureInfo.InvariantCulture, out var pa) ? pa : null,
+                    _ => null
+                }
+                : null;
+
+            var paymentId = item.TryGetProperty("payment_id", out var pid)
+                ? (pid.ValueKind == JsonValueKind.Number
+                    ? pid.GetInt64().ToString(CultureInfo.InvariantCulture)
+                    : pid.GetString())
+                : null;
+
+            var currency = item.TryGetProperty("currency", out var cur) && cur.ValueKind == JsonValueKind.String
+                ? cur.GetString()
+                : null;
+
+            _logger.LogInformation(
+                "PayHere search for {OrderId}: status={Status} (raw={Raw}) paymentId={PaymentId}",
+                orderId, mapped, raw, paymentId);
+
+            return new TransactionStatusResult(
+                Found: true,
+                Status: mapped,
+                OrderId: orderId,
+                ProviderReference: paymentId,
+                Amount: amount,
+                Currency: currency,
+                RawStatus: raw);
+        }
+        catch (Exception ex)
+        {
+            // A failed query must NOT be mistaken for "no record" — that would let a
+            // network blip close a real payment as abandoned.
+            _logger.LogError(ex, "PayHere status query failed for {OrderId}", orderId);
+            return TransactionStatusResult.Failed(orderId, ex.Message);
+        }
+    }
+
+    /// <summary>Textual status variant used by some PayHere retrieval responses.</summary>
+    private static PaymentStatus MapTextualStatus(string? status) => status?.ToUpperInvariant() switch
+    {
+        "RECEIVED" or "SUCCESS" or "COMPLETED" => PaymentStatus.Completed,
+        "PENDING" => PaymentStatus.Pending,
+        "CANCELED" or "CANCELLED" => PaymentStatus.Cancelled,
+        "FAILED" => PaymentStatus.Failed,
+        "CHARGEDBACK" or "CHARGEBACK" => PaymentStatus.Chargeback,
+        "REFUNDED" => PaymentStatus.Refunded,
+        _ => PaymentStatus.Unknown
+    };
+
     // ── Refunds ──────────────────────────────────────────────────────────────
 
     public async Task<RefundResult> RefundAsync(

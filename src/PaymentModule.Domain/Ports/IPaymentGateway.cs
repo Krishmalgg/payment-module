@@ -46,6 +46,18 @@ public interface IPaymentGateway
         CancellationToken ct);
 
     /// <summary>
+    /// Asks the provider what actually happened to an order, instead of waiting to be told.
+    ///
+    /// This is what makes lost notifications survivable: a webhook that never arrives
+    /// (dead tunnel, restart, provider outage) leaves a payment stuck forever unless
+    /// something can go and ask. Implementations must distinguish "provider has no
+    /// record" from "the query failed" — see <see cref="TransactionStatusResult.Found"/>.
+    /// </summary>
+    Task<TransactionStatusResult> GetTransactionStatus(
+        string orderId,
+        CancellationToken ct);
+
+    /// <summary>
     /// Refunds a captured payment. A null <paramref name="amount"/> means a full refund.
     /// </summary>
     Task<RefundResult> RefundAsync(

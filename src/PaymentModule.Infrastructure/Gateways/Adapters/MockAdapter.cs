@@ -122,6 +122,34 @@ public class MockAdapter : IPaymentGateway
             RawStatus: rawStatus));
     }
 
+    /// <summary>
+    /// Status query for tests. Orders are seeded via <see cref="SetStatus"/>; anything
+    /// unseeded reports NotFound, mirroring a provider that never saw the order.
+    /// </summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, PaymentStatus> _statuses = new();
+
+    /// <summary>Test hook: declare what the mock provider "knows" about an order.</summary>
+    public static void SetStatus(string orderId, PaymentStatus status) => _statuses[orderId] = status;
+
+    /// <summary>Test hook: forget everything (call between tests).</summary>
+    public static void ResetStatuses() => _statuses.Clear();
+
+    public Task<TransactionStatusResult> GetTransactionStatus(string orderId, CancellationToken ct)
+    {
+        if (!_statuses.TryGetValue(orderId, out var status))
+        {
+            _logger.LogInformation("[Mock] No record for {OrderId}", orderId);
+            return Task.FromResult(TransactionStatusResult.NotFound(orderId));
+        }
+
+        return Task.FromResult(new TransactionStatusResult(
+            Found: true,
+            Status: status,
+            OrderId: orderId,
+            ProviderReference: $"MOCK-{orderId}",
+            RawStatus: status.ToString()));
+    }
+
     public Task<RefundResult> RefundAsync(
         string providerRefId,
         decimal? amount,

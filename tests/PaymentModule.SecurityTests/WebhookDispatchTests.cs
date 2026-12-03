@@ -56,6 +56,9 @@ public class WebhookDispatchTests
         public Task<RefundResult> RefundAsync(
             string providerRefId, decimal? amount, string currency, string description, CancellationToken ct) =>
             throw new NotSupportedException();
+
+        public Task<TransactionStatusResult> GetTransactionStatus(string orderId, CancellationToken ct) =>
+            throw new NotSupportedException();
     }
 
     private sealed class SpyHandler : IWebhookEventHandler
