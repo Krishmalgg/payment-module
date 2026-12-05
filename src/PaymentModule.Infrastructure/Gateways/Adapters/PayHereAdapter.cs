@@ -33,6 +33,8 @@ public class PayHereAdapter : IPaymentGateway
     // when multiple concurrent requests all see a token cache miss simultaneously.
     private static readonly SemaphoreSlim _tokenLock = new(1, 1);
 
+    private const string TokenCacheKey = "PayHere_AccessToken";
+
     public string Provider => "payhere";
 
     public PayHereAdapter(
@@ -252,25 +254,18 @@ public class PayHereAdapter : IPaymentGateway
     {
         try
         {
-            var accessToken = await GetAccessTokenAsync(ct);
             var uri = $"{_options.SearchUrl}?order_id={Uri.EscapeDataString(orderId)}";
 
-            var response = await _pipeline.ExecuteAsync(async token =>
+            var response = await SendSearchAsync(uri, ct);
+
+            // A 401 means PayHere rejected the cached token, which can expire before our cache does.
+            // Drop it, fetch a fresh one and retry once.
+            if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
             {
-                var request = new HttpRequestMessage(HttpMethod.Get, uri)
-                {
-                    Headers = { { "Authorization", $"Bearer {accessToken}" } }
-                };
-
-                var res = await _httpClient.SendAsync(request, token);
-
-                if ((int)res.StatusCode >= 500 || res.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
-                {
-                    res.EnsureSuccessStatusCode();
-                }
-
-                return res;
-            }, ct);
+                _logger.LogWarning("PayHere rejected the access token while searching {OrderId}. Refreshing and retrying once.", orderId);
+                _cache.Remove(TokenCacheKey);
+                response = await SendSearchAsync(uri, ct);
+            }
 
             var content = await response.Content.ReadAsStringAsync(ct);
 
@@ -512,9 +507,31 @@ public class PayHereAdapter : IPaymentGateway
         }
     }
 
+    private async Task<HttpResponseMessage> SendSearchAsync(string uri, CancellationToken ct)
+    {
+        var accessToken = await GetAccessTokenAsync(ct);
+
+        return await _pipeline.ExecuteAsync(async token =>
+        {
+            var request = new HttpRequestMessage(HttpMethod.Get, uri)
+            {
+                Headers = { { "Authorization", $"Bearer {accessToken}" } }
+            };
+
+            var res = await _httpClient.SendAsync(request, token);
+
+            if ((int)res.StatusCode >= 500 || res.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
+            {
+                res.EnsureSuccessStatusCode();
+            }
+
+            return res;
+        }, ct);
+    }
+
     private async Task<string> GetAccessTokenAsync(CancellationToken ct)
     {
-        const string cacheKey = "PayHere_AccessToken";
+        const string cacheKey = TokenCacheKey;
 
         // Fast path — no lock needed (vast majority of calls hit this)
         if (_cache.TryGetValue(cacheKey, out string? cachedToken))
@@ -563,8 +580,15 @@ public class PayHereAdapter : IPaymentGateway
             using var doc = JsonDocument.Parse(content);
             var newToken = doc.RootElement.GetProperty("access_token").GetString()!;
 
+            // Honour the lifetime PayHere reports, with a safety margin. Fall back to 50 minutes if it is missing.
+            var lifetime = doc.RootElement.TryGetProperty("expires_in", out var expiresIn)
+                           && expiresIn.ValueKind == JsonValueKind.Number
+                ? TimeSpan.FromSeconds(Math.Max(60, expiresIn.GetInt32() - 120))
+                : TimeSpan.FromMinutes(50);
+
+            _logger.LogInformation("PayHere access token cached for {Lifetime}.", lifetime);
             _cache.Set(cacheKey, newToken, new MemoryCacheEntryOptions()
-                .SetAbsoluteExpiration(TimeSpan.FromMinutes(50)));
+                .SetAbsoluteExpiration(lifetime));
 
             return newToken;
         }
