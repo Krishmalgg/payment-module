@@ -21,7 +21,9 @@
 # Environment / Secrets
 appsettings.Development.json
 .env
-.env.local
+.env.*
+!.env.example
+!.env.*.example
 
 # Logs
 logs/

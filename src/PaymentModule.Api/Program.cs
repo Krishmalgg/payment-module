@@ -18,6 +18,9 @@ using PaymentModule.Infrastructure.Services;
 using Serilog;
 using Polly;
 
+// Load local settings before ASP.NET binds configuration. Injected environment variables take precedence.
+DotNetEnv.Env.NoClobber().Load();
+
 var builder = WebApplication.CreateBuilder(args);
 
 // Feature flag — read early so it can drive both service registration and middleware pipeline
@@ -58,9 +61,6 @@ builder.Services.AddValidatorsFromAssemblyContaining<CreatePaymentIntentValidato
 builder.Services.AddMemoryCache();
 builder.Services.Configure<IpRateLimitOptions>(builder.Configuration.GetSection("IpRateLimiting"));
 builder.Services.Configure<ClientRateLimitOptions>(builder.Configuration.GetSection("ClientRateLimiting"));
-
-// Load .env file
-DotNetEnv.Env.Load();
 
 // Bind S2S Options
 builder.Services.Configure<S2SSecurityOptions>(options =>
