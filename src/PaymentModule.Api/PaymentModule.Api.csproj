@@ -26,6 +26,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="PaymentModule.SecurityTests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\PaymentModule.Application\PaymentModule.Application.csproj" />
     <ProjectReference Include="..\PaymentModule.Infrastructure\PaymentModule.Infrastructure.csproj" />
   </ItemGroup>

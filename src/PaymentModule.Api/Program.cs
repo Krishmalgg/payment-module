@@ -144,6 +144,7 @@ builder.Services.AddTransient<IS2SHeaderGenerator, S2SHeaderGenerator>();
 builder.Services.AddSingleton<HmacSigner>();
 builder.Services.AddSingleton<SecurityHeadersHandler>();  // signs payloads + adds HTTP headers
 builder.Services.AddSingleton<SecurityHeaderValidator>(); // validates incoming headers (replay, timestamp, HMAC)
+builder.Services.AddHostedService<NonceCleanupService>();
 builder.Services.AddScoped<S2SResponseSigningFilter>();
 builder.Services.AddScoped<IRequestValidatorService, RequestValidatorService>();
 

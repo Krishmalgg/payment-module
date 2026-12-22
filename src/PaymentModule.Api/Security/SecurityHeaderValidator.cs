@@ -39,7 +39,6 @@ public class SecurityHeaderValidator
 
     // nonce → the unix-seconds timestamp it was signed with
     private readonly ConcurrentDictionary<string, long> _usedNonces = new(StringComparer.Ordinal);
-    private readonly object _cleanupLock = new();
 
     public SecurityHeaderValidator(
         HmacSigner hmacSigner,
@@ -114,13 +113,17 @@ public class SecurityHeaderValidator
             }
 
             // 4. Nonce — atomic: of two identical requests racing, only one gets in
-            CleanupExpiredNonces(now);
             if (!_usedNonces.TryAdd(xNonce, timestamp))
             {
                 _logger.LogWarning("[SecurityHeaderValidator] Replayed nonce for {Source} {Method} {Path}",
                     source, httpMethod, requestPath);
                 return ValidationResult.Fail("Duplicate nonce (replay detected)");
             }
+
+            // Cleanup can run while the signature is checked. Confirm the request
+            // is still current after reserving its nonce.
+            if (_time.GetUtcNow().ToUnixTimeSeconds() - timestamp > TimestampWindowSeconds)
+                return ValidationResult.Fail("Request timestamp expired");
 
             return ValidationResult.Ok();
         }
@@ -131,8 +134,18 @@ public class SecurityHeaderValidator
         }
     }
 
-    /// <summary>Returns the current active nonce count (useful for monitoring).</summary>
+    /// <summary>Returns the number of tracked nonces, including any awaiting cleanup.</summary>
     public int ActiveNonceCount => _usedNonces.Count;
+
+    internal void CleanupExpiredNonces()
+    {
+        var now = _time.GetUtcNow().ToUnixTimeSeconds();
+        foreach (var entry in _usedNonces)
+        {
+            if (now - entry.Value > TimestampWindowSeconds)
+                _usedNonces.TryRemove(entry);
+        }
+    }
 
     // ── Private ───────────────────────────────────────────────────────────────
 
@@ -147,22 +160,6 @@ public class SecurityHeaderValidator
             known |= CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(key), provided);
         }
         return known;
-    }
-
-    /// <summary>
-    /// Forgets nonces whose timestamp is outside the window: a replay of them now fails the
-    /// timestamp check, so remembering them any longer protects nothing.
-    /// </summary>
-    private void CleanupExpiredNonces(long now)
-    {
-        lock (_cleanupLock)
-        {
-            foreach (var (nonce, ts) in _usedNonces)
-            {
-                if (now - ts > TimestampWindowSeconds)
-                    _usedNonces.TryRemove(nonce, out _);
-            }
-        }
     }
 }
 
