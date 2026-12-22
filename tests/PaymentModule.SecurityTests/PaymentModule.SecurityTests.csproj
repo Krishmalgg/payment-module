@@ -22,6 +22,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\PaymentModule.Infrastructure\PaymentModule.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\src\PaymentModule.Api\PaymentModule.Api.csproj" />
   </ItemGroup>
 
 </Project>

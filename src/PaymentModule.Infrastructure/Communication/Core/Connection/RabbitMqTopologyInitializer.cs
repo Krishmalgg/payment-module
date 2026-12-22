@@ -14,7 +14,8 @@ public sealed class RabbitMqTopologyInitializer
     private static readonly string[] NotificationQueues =
     [
         "main.notifications.status.requests",
-        "main.notifications.suspicious.requests"
+        "main.notifications.suspicious.requests",
+        "main.notifications.refund.requests"
     ];
 
     private readonly RabbitMqConnection _connection;

@@ -6,7 +6,7 @@ namespace PaymentModule.Api.Security;
 
 /// <summary>
 /// Generates and verifies HMAC-SHA256 signatures for request/response authentication.
-/// Mirrors Papermaker.PaymentSDKNEW.Security.HmacSigner so both sides use identical logic.
+/// Mirrors PaymentModule.Client.Security.HmacSigner (src/PaymentModule.Client) so both sides use identical logic.
 ///
 /// Canonical string format: METHOD (UPPER) + PATH+QUERY + TIMESTAMP + NONCE + BODY
 /// Signature encoding: Base64 (output of GenerateSignature).
@@ -57,48 +57,19 @@ public class HmacSigner
         if (string.IsNullOrWhiteSpace(providedSignature) || string.IsNullOrWhiteSpace(hmacSecret))
             return false;
 
+        // Never log the canonical string (it contains the body) or the expected signature.
         var canonical = BuildCanonical(method, pathAndQuery, timestamp, nonce, body);
-        _logger.LogInformation("[HmacSigner] Verifying — secret={Mask} method={M} path={P}",
-            MaskSecret(hmacSecret), method, pathAndQuery);
-        _logger.LogDebug("[HmacSigner] VerifySignature: canonical={Canonical} provided={Sig}",
-            canonical, providedSignature);
-
         using var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(hmacSecret));
         var expectedBytes = hmac.ComputeHash(Encoding.UTF8.GetBytes(canonical));
 
         var providedBytes = ParseSignatureToBytes(providedSignature.Trim());
         if (providedBytes.Length == 0) return false;
 
-        _logger.LogDebug("[HmacSigner] expected(hex)={E} provided(hex)={P}",
-            BytesToHex(expectedBytes), BytesToHex(providedBytes));
-
         return CryptographicOperations.FixedTimeEquals(expectedBytes, providedBytes);
     }
 
-    /// <summary>
-    /// Verifies a legacy payload-style signature: HMAC over PAYLOAD + NONCE + TIMESTAMP.
-    /// </summary>
-    public bool VerifyPayloadSignature(
-        string payload, string nonce, string timestamp,
-        string providedSignature, string hmacSecret)
-    {
-        try
-        {
-            if (string.IsNullOrWhiteSpace(providedSignature) || string.IsNullOrWhiteSpace(hmacSecret))
-                return false;
-
-            _logger.LogInformation("[HmacSigner] VerifyPayload — secret={Mask} payloadLen={L}",
-                MaskSecret(hmacSecret), payload?.Length ?? 0);
-
-            using var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(hmacSecret));
-            var expected = hmac.ComputeHash(Encoding.UTF8.GetBytes($"{payload}{nonce}{timestamp}"));
-            var provided = ParseSignatureToBytes(providedSignature);
-            if (provided.Length == 0) return false;
-
-            return CryptographicOperations.FixedTimeEquals(expected, provided);
-        }
-        catch { return false; }
-    }
+    // The legacy "PAYLOAD + NONCE + TIMESTAMP" verifier was removed: that signature does not
+    // cover the method or path, so a signed body could be replayed against another endpoint.
 
     // ── Helpers ──────────────────────────────────────────────────────────────
 

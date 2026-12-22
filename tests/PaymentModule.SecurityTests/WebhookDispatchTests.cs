@@ -26,6 +26,7 @@ public class WebhookDispatchTests
         private readonly bool _signatureValid;
 
         public string Provider => "scripted";
+        public IReadOnlyCollection<string> SupportedCurrencies { get; } = ["LKR"];
         public string? LastBodySeen { get; private set; }
 
         public ScriptedGateway(WebhookEventType detected, bool signatureValid = true)
@@ -65,12 +66,14 @@ public class WebhookDispatchTests
     {
         public WebhookEventType EventType { get; }
         public bool WasCalled { get; private set; }
+        public WebhookResult? LastResult { get; private set; }
 
         public SpyHandler(WebhookEventType eventType) => EventType = eventType;
 
         public Task<object> HandleAsync(WebhookResult result, string provider, CancellationToken ct)
         {
             WasCalled = true;
+            LastResult = result;
             return Task.FromResult<object>(new { status = "success", handled = EventType.ToString() });
         }
     }
@@ -136,6 +139,26 @@ public class WebhookDispatchTests
 
         Assert.True(cardSetup.WasCalled);
         Assert.False(payment.WasCalled);
+    }
+
+    // ── Unverified notifications ─────────────────────────────────────────────
+
+    [Theory]
+    [InlineData(WebhookEventType.Payment)]
+    [InlineData(WebhookEventType.CardSetup)]
+    public async Task A_notification_whose_signature_fails_reaches_its_handler_flagged_unverified(WebhookEventType detected)
+    {
+        // The handler decides what an unverified notice may do (payment: flag SUSPICIOUS and
+        // alert; card setup: nothing). It must be able to tell the notice is unverified.
+        var payment = new SpyHandler(WebhookEventType.Payment);
+        var cardSetup = new SpyHandler(WebhookEventType.CardSetup);
+        var handler = Build(new ScriptedGateway(detected, signatureValid: false), payment, cardSetup);
+
+        await handler.Handle(new ProcessWebhookCommand("scripted", "body"), CancellationToken.None);
+
+        var reached = detected == WebhookEventType.Payment ? payment : cardSetup;
+        Assert.True(reached.WasCalled);
+        Assert.False(reached.LastResult!.SignatureValid);
     }
 
     // ── Unknown events ───────────────────────────────────────────────────────

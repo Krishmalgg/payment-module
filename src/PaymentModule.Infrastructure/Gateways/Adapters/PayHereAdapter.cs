@@ -37,6 +37,13 @@ public class PayHereAdapter : IPaymentGateway
 
     public string Provider => "payhere";
 
+    /// <summary>Partial refunds (and several refunds per payment) are enabled through configuration.</summary>
+    public bool SupportsPartialRefunds => _options.SupportsPartialRefunds;
+    public bool CanRebuildCardSetupAction => true;
+
+    /// <summary>Configured under PayHere:SupportedCurrencies.</summary>
+    public IReadOnlyCollection<string> SupportedCurrencies => _options.SupportedCurrencies;
+
     public PayHereAdapter(
         IOptions<PayHereOptions> options,
         ResiliencePipelineProvider<string> pipelineProvider,
@@ -85,18 +92,12 @@ public class PayHereAdapter : IPaymentGateway
         {
             _logger.LogInformation("Payment method token present. Attempting instant charge for Order {OrderId}", orderId);
 
-            var accepted = await ChargeCustomerAsync(orderId, amountStr, amount.Currency, paymentMethodToken, meta, ct);
-            if (!accepted)
-            {
-                _logger.LogWarning("Instant charge rejected by PayHere for Order {OrderId}.", orderId);
-                throw new InvalidOperationException($"PayHere rejected the instant charge for order {orderId}.");
-            }
-
-            // PayHere accepted the charge request, but the final outcome still arrives by webhook.
+            var chargeStatus = await ChargeCustomerAsync(orderId, amountStr, amount.Currency, paymentMethodToken, meta, ct);
+            // Pending includes an ambiguous response. The existing reconciliation checks the same order.
             return new PaymentIntentResult(
                 Provider: Provider,
                 Action: CheckoutAction.None,
-                Status: PaymentStatus.Pending,
+                Status: chargeStatus,
                 Url: null,
                 Fields: new Dictionary<string, string>
                 {
@@ -124,9 +125,10 @@ public class PayHereAdapter : IPaymentGateway
             ["first_name"] = meta.GetValueOrDefault("first_name", ""),
             ["last_name"] = meta.GetValueOrDefault("last_name", ""),
             ["email"] = meta.GetValueOrDefault("email", ""),
+            ["phone"] = meta.GetValueOrDefault("phone", ""),
             ["address"] = meta.GetValueOrDefault("address", ""),
             ["city"] = meta.GetValueOrDefault("city", ""),
-            ["country"] = meta.GetValueOrDefault("country", "")
+            ["country"] = ToPayHereCountry(meta.GetValueOrDefault("country", ""))
         };
 
         // PayHere echoes custom_1/custom_2 back on the webhook — use them to carry our metadata.
@@ -159,6 +161,7 @@ public class PayHereAdapter : IPaymentGateway
         {
             ["merchant_id"] = _options.MerchantId,
             ["return_url"] = _options.ReturnUrl,
+            ["cancel_url"] = _options.CancelUrl,
             ["notify_url"] = _options.PreapprovalNotifyUrl,
             ["order_id"] = orderId,
             ["items"] = "Add Card",
@@ -167,11 +170,44 @@ public class PayHereAdapter : IPaymentGateway
             ["hash"] = hash
         };
 
+        // Customer details pre-fill PayHere's form. They are not part of the preapproval hash,
+        // and are sent only when the caller supplied them, so a request without customer
+        // details produces the same form as before.
+        var meta = metadata ?? new Dictionary<string, string>();
+        void Fill(string field, string? value)
+        {
+            if (!string.IsNullOrWhiteSpace(value)) fields[field] = value;
+        }
+
+        Fill("first_name", meta.GetValueOrDefault("first_name"));
+        Fill("last_name", meta.GetValueOrDefault("last_name"));
+        Fill("email", meta.GetValueOrDefault("email"));
+        Fill("phone", meta.GetValueOrDefault("phone"));
+        Fill("address", meta.GetValueOrDefault("address"));
+        Fill("city", meta.GetValueOrDefault("city"));
+        Fill("country", ToPayHereCountry(meta.GetValueOrDefault("country")));
+
         return Task.FromResult(new CardSetupResult(
             Provider: Provider,
             Action: CheckoutAction.FormPost,
             Url: _options.PreapprovalUrl,
             Fields: fields));
+    }
+
+    /// <summary>
+    /// PayHere wants the country's name, while callers send an ISO 3166 alpha-2 code.
+    /// Known codes are translated; anything else (a name already, or an unmapped code)
+    /// is passed through unchanged.
+    /// </summary>
+    private static readonly Dictionary<string, string> CountryNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["LK"] = "Sri Lanka"
+    };
+
+    private static string ToPayHereCountry(string? country)
+    {
+        var value = country?.Trim() ?? string.Empty;
+        return CountryNames.TryGetValue(value, out var name) ? name : value;
     }
 
     // ── Webhooks ─────────────────────────────────────────────────────────────
@@ -278,12 +314,21 @@ public class PayHereAdapter : IPaymentGateway
             using var doc = JsonDocument.Parse(content);
             var root = doc.RootElement;
 
-            // status != 1 means PayHere has no record. That is an answer, not a failure.
-            if (!root.TryGetProperty("status", out var statusEl) || statusEl.GetInt32() != 1)
+            // status != 1 is not one answer but several, told apart by "msg":
+            //   "No payments found"  -> no record: nothing was charged, the order may be closed.
+            //   "Payment is Pending" -> the customer is still paying (e.g. at the bank's OTP page).
+            //                           Must NOT be read as "no record", or a payment still in
+            //                           progress is closed as FAILED and later charged anyway.
+            //   anything else        -> unknown: treated as a failed query, so nothing changes
+            //                           and reconciliation asks again next time.
+            if (!root.TryGetProperty("status", out var statusEl)
+                || statusEl.ValueKind != JsonValueKind.Number
+                || statusEl.GetInt32() != 1)
             {
-                var msg = root.TryGetProperty("msg", out var m) ? m.GetString() : null;
-                _logger.LogInformation("PayHere has no record for {OrderId}: {Msg}", orderId, msg);
-                return TransactionStatusResult.NotFound(orderId);
+                var msg = root.TryGetProperty("msg", out var m) && m.ValueKind == JsonValueKind.String
+                    ? m.GetString()
+                    : null;
+                return InterpretNoDataAnswer(orderId, msg);
             }
 
             if (!root.TryGetProperty("data", out var data)
@@ -358,6 +403,32 @@ public class PayHereAdapter : IPaymentGateway
         }
     }
 
+    /// <summary>
+    /// Reads a search answer that carries no payment data (status != 1) by its message.
+    /// Only an explicit "no payments found" may close an order; "pending" keeps it open,
+    /// and an answer we do not recognise changes nothing.
+    /// </summary>
+    internal TransactionStatusResult InterpretNoDataAnswer(string orderId, string? msg)
+    {
+        var text = msg ?? string.Empty;
+
+        if (text.Contains("pending", StringComparison.OrdinalIgnoreCase))
+        {
+            _logger.LogInformation("PayHere reports order {OrderId} still pending: {Msg}", orderId, msg);
+            return new TransactionStatusResult(true, PaymentStatus.Pending, orderId, RawStatus: msg);
+        }
+
+        if (text.Contains("no payment", StringComparison.OrdinalIgnoreCase))
+        {
+            _logger.LogInformation("PayHere has no record for {OrderId}: {Msg}", orderId, msg);
+            return TransactionStatusResult.NotFound(orderId);
+        }
+
+        _logger.LogWarning("PayHere search for {OrderId} gave an unrecognised answer: {Msg}. Treating as a failed query.",
+            orderId, msg);
+        return TransactionStatusResult.Failed(orderId, $"Unrecognised PayHere answer: {msg}");
+    }
+
     /// <summary>Textual status variant used by some PayHere retrieval responses.</summary>
     private static PaymentStatus MapTextualStatus(string? status) => status?.ToUpperInvariant() switch
     {
@@ -390,65 +461,43 @@ public class PayHereAdapter : IPaymentGateway
             {
                 PaymentId = providerRefId,
                 Description = description,
-                // PayHere treats a zero/omitted amount as a full refund.
-                Amount = amount ?? 0m,
+                // Null omits the amount field (full refund). A value makes it a partial refund.
+                Amount = amount,
                 Currency = currency
             };
 
-            var requestJson = JsonSerializer.Serialize(request);
-
-            var response = await _pipeline.ExecuteAsync(async token =>
+            using var operation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            operation.CancelAfter(TimeSpan.FromSeconds(30));
+            using var httpRequest = new HttpRequestMessage(HttpMethod.Post, _options.RefundUrl)
             {
-                var httpRequest = new HttpRequestMessage(HttpMethod.Post, _options.RefundUrl)
-                {
-                    Content = new StringContent(requestJson, System.Text.Encoding.UTF8, "application/json"),
-                    Headers = { { "Authorization", $"Bearer {accessToken}" } }
-                };
-
-                var res = await _httpClient.SendAsync(httpRequest, token);
-
-                // Retry on server errors or rate limiting
-                if ((int)res.StatusCode >= 500 || res.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
-                {
-                    res.EnsureSuccessStatusCode();
-                }
-
-                return res;
-            }, ct);
-
-            var content = await response.Content.ReadAsStringAsync(ct);
-            _logger.LogInformation("PayHere Refund Response: {Response}", content);
-
+                Content = new StringContent(JsonSerializer.Serialize(request), System.Text.Encoding.UTF8, "application/json"),
+                Headers = { { "Authorization", $"Bearer {accessToken}" } }
+            };
+            using var response = await _httpClient.SendAsync(httpRequest, operation.Token);
             if (!response.IsSuccessStatusCode)
-            {
-                _logger.LogError("PayHere refund failed with status code: {StatusCode}", response.StatusCode);
-                return new RefundResult(false, "FAILED", null, $"HTTP {response.StatusCode}: {content}");
-            }
+                return new RefundResult(false, "UNKNOWN", null, null, IsOutcomeUnknown: true);
 
-            var refundResponse = JsonSerializer.Deserialize<PayHereRefundResponseDto>(
-                content, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            var content = await response.Content.ReadAsStringAsync(operation.Token);
+            using var body = JsonDocument.Parse(content);
+            if (!body.RootElement.TryGetProperty("status", out var status) || !status.TryGetInt32(out var statusCode)
+                || statusCode is not (1 or 0 or -1))
+                return new RefundResult(false, "UNKNOWN", null, null, IsOutcomeUnknown: true);
 
-            if (refundResponse == null)
-            {
-                return new RefundResult(false, "FAILED", null, "Failed to parse PayHere response");
-            }
-
+            var refundResponse = body.RootElement.Deserialize<PayHereRefundResponseDto>();
             return new RefundResult(
-                IsSuccess: refundResponse.IsSuccess,
-                Status: refundResponse.GlobalStatus,
-                ProviderRefundId: refundResponse.ProviderRefundId,
-                ErrorMessage: refundResponse.Error);
+                IsSuccess: statusCode == 1,
+                Status: statusCode == 1 ? "SUCCESS" : "FAILED",
+                ProviderRefundId: refundResponse?.ProviderRefundId,
+                ErrorMessage: refundResponse?.Error);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            _logger.LogError(ex, "RefundAsync failed after retries for Payment ID: {PaymentId}", providerRefId);
-            return new RefundResult(false, "FAILED", null, ex.Message);
+            _logger.LogWarning(ex, "PayHere refund result requires verification for payment {PaymentId}.", providerRefId);
+            return new RefundResult(false, "UNKNOWN", null, null, IsOutcomeUnknown: true);
         }
     }
 
-    // ── PayHere internals ────────────────────────────────────────────────────
-
-    private async Task<bool> ChargeCustomerAsync(
+    private async Task<PaymentStatus> ChargeCustomerAsync(
         string orderId,
         string amount,
         string currency,
@@ -459,7 +508,6 @@ public class PayHereAdapter : IPaymentGateway
         try
         {
             var accessToken = await GetAccessTokenAsync(ct);
-
             var payload = new
             {
                 order_id = orderId,
@@ -472,38 +520,25 @@ public class PayHereAdapter : IPaymentGateway
                 custom_2 = metadata.GetValueOrDefault("email")
             };
 
-            var response = await _pipeline.ExecuteAsync(async token =>
+            using var operation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            operation.CancelAfter(TimeSpan.FromSeconds(30));
+            using var request = new HttpRequestMessage(HttpMethod.Post, _options.ChargeUrl)
             {
-                var request = new HttpRequestMessage(HttpMethod.Post, _options.ChargeUrl)
-                {
-                    Content = new StringContent(
-                        JsonSerializer.Serialize(payload), System.Text.Encoding.UTF8, "application/json"),
-                    Headers = { { "Authorization", $"Bearer {accessToken}" } }
-                };
+                Content = new StringContent(JsonSerializer.Serialize(payload), System.Text.Encoding.UTF8, "application/json"),
+                Headers = { { "Authorization", $"Bearer {accessToken}" } }
+            };
+            using var response = await _httpClient.SendAsync(request, operation.Token);
+            if (!response.IsSuccessStatusCode) return PaymentStatus.Pending;
 
-                var res = await _httpClient.SendAsync(request, token);
-
-                if ((int)res.StatusCode >= 500 || res.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
-                {
-                    res.EnsureSuccessStatusCode();
-                }
-
-                return res;
-            }, ct);
-
-            var content = await response.Content.ReadAsStringAsync(ct);
-            _logger.LogInformation("PayHere Charge Response: {Response}", content);
-
-            if (!response.IsSuccessStatusCode) return false;
-
-            using var doc = JsonDocument.Parse(content);
-            return doc.RootElement.TryGetProperty("status", out var statusProp)
-                   && statusProp.GetInt32() == 1;
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(operation.Token));
+            var status = doc.RootElement.TryGetProperty("status", out var value) && value.TryGetInt32(out var code)
+                ? code : (int?)null;
+            return status is 0 or -1 ? PaymentStatus.Failed : PaymentStatus.Pending;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            _logger.LogError(ex, "ChargeCustomerAsync failed after retries.");
-            throw;
+            _logger.LogWarning(ex, "PayHere charge result requires verification for order {OrderId}.", orderId);
+            return PaymentStatus.Pending;
         }
     }
 

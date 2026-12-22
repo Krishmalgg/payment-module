@@ -10,10 +10,13 @@ public class TransactionStatusChangedEvent : DomainEvent
     public string OrderId { get; }
     public decimal Amount { get; }
     public string Currency { get; }
-    public Guid UserId { get; }
+    public string CustomerRef { get; }
     public string? Email { get; }
     public string FullName { get; }
     public string? ProviderRefId { get; }
+
+    /// <summary>Why the payment changed, when there is more to say than the status (e.g. why it is SUSPICIOUS).</summary>
+    public string? Reason { get; }
 
     public TransactionStatusChangedEvent(
         Guid transactionId, 
@@ -22,10 +25,11 @@ public class TransactionStatusChangedEvent : DomainEvent
         string orderId, 
         decimal amount, 
         string currency,
-        Guid userId,
+        string customerRef,
         string? email,
         string fullName,
-        string? providerRefId)
+        string? providerRefId,
+        string? reason = null)
     {
         TransactionId = transactionId;
         OldStatus = oldStatus;
@@ -33,9 +37,10 @@ public class TransactionStatusChangedEvent : DomainEvent
         OrderId = orderId;
         Amount = amount;
         Currency = currency;
-        UserId = userId;
+        CustomerRef = customerRef;
         Email = email;
         FullName = fullName;
         ProviderRefId = providerRefId;
+        Reason = reason;
     }
 }

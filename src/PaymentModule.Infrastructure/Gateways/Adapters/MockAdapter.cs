@@ -21,6 +21,10 @@ public class MockAdapter : IPaymentGateway
 
     public string Provider => "mock";
 
+    /// <summary>The mock takes the common currencies so local testing is not blocked by currency rules.</summary>
+    public IReadOnlyCollection<string> SupportedCurrencies { get; } =
+        ["LKR", "USD", "EUR", "GBP", "INR", "AUD", "CAD"];
+
     public MockAdapter(ILogger<MockAdapter> logger)
     {
         _logger = logger;

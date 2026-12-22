@@ -13,8 +13,10 @@ public record PayHereRefundRequestDto
     [JsonPropertyName("description")]
     public string Description { get; init; } = null!;
 
+    // Omitted from the JSON for a full refund. Set only for a partial refund.
     [JsonPropertyName("amount")]
-    public decimal Amount { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? Amount { get; init; }
 
     [JsonPropertyName("currency")]
     public string Currency { get; init; } = null!;

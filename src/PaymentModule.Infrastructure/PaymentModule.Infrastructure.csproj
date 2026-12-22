@@ -26,4 +26,9 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- Tests read PayHereAdapter.InterpretNoDataAnswer. -->
+    <InternalsVisibleTo Include="PaymentModule.SecurityTests" />
+  </ItemGroup>
+
 </Project>

@@ -1,3 +1,5 @@
+using PaymentModule.Contracts.Events;
+
 namespace PaymentModule.Application.Features.Payments.Interfaces;
 
 /// <summary>
@@ -13,5 +15,11 @@ public interface IPaymentStatusNotifier
     /// <param name="payload">The payment status data to send</param>
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>Task representing the async operation</returns>
-    Task NotifyAsync(PaymentStatusPayload payload, CancellationToken cancellationToken = default);
+    Task NotifyAsync(PaymentStatusChangedEvent payload, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Alerts the main server that a payment was flagged SUSPICIOUS, with the reason. Goes through
+    /// the same outbox as status changes and is routed to the suspicious-activity destination.
+    /// </summary>
+    Task NotifySuspiciousAsync(SuspiciousActivityEvent alert, CancellationToken cancellationToken = default);
 }

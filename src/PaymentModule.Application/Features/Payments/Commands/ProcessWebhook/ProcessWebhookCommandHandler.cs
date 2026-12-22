@@ -63,6 +63,17 @@ public class ProcessWebhookCommandHandler : IRequestHandler<ProcessWebhookComman
             gateway.Provider, eventType, result.EventType, result.OrderId, result.SignatureValid,
             result.Status, result.RawStatus, result.Amount, result.Currency, result.ProviderReference);
 
+        // A notification whose signature does not verify is still handed to its handler, flagged
+        // (SignatureValid = false): the handler decides what an unverified notice may do — the
+        // payment handler flags a PENDING payment SUSPICIOUS and alerts the main server; the
+        // card-setup handler changes nothing. See IWebhookEventHandler.
+        if (!result.SignatureValid)
+        {
+            _logger.LogError(
+                "[SECURITY] {Provider} {Event} webhook for order {OrderId}: signature does not verify.",
+                gateway.Provider, eventType, result.OrderId);
+        }
+
         if (!_handlers.TryGetValue(eventType, out var handler))
         {
             // Acknowledge with 200. Providers send event types we do not care about, and

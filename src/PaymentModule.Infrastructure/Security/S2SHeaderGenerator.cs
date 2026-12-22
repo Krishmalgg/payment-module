@@ -49,14 +49,14 @@ public class S2SHeaderGenerator : IS2SHeaderGenerator
 
         var canonicalString = $"{method.ToUpper()}{pathAndQuery}{timestamp}{nonce}{body}";
         
-        _logger.LogInformation("[S2S] Canonical String: {Canonical}", canonicalString);
 
         // 4. Compute Signature
         using var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(hmacSecret));
         var hash = hmac.ComputeHash(Encoding.UTF8.GetBytes(canonicalString));
         var signature = Convert.ToHexString(hash).ToLowerInvariant();
 
-        _logger.LogInformation("[S2S] Generated Signature: {Sig}", signature);
+        // Neither the canonical string (it contains the body) nor the signature is logged.
+        _logger.LogDebug("[S2S] Signed {Method} {Path}", method.ToUpper(), pathAndQuery);
 
        // (inside GenerateHeaders, after computing `signature` and `pathAndQuery`)
         return new Dictionary<string, string>

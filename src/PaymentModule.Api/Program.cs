@@ -6,7 +6,6 @@ using Microsoft.EntityFrameworkCore;
 using PaymentModule.Api.HealthChecks;
 using PaymentModule.Api.Middleware;
 using PaymentModule.Api.Security;
-using Papermaker.PaymentSDKNEW.Core.Messaging;
 using PaymentModule.Application.Common.Behaviors;
 using PaymentModule.Application.Common.Interfaces;
 using PaymentModule.Application.Features.Payments.Commands.CreatePaymentIntent;
@@ -37,6 +36,11 @@ builder.Host.UseSerilog((context, config) =>
 
 // Database Configuration
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
+if (string.IsNullOrWhiteSpace(connectionString))
+{
+    throw new InvalidOperationException("Set ConnectionStrings:DefaultConnection to the payment PostgreSQL database.");
+}
+
 builder.Services.AddDbContext<SecureDbContext>(options =>
     options.UseNpgsql(connectionString));
 builder.Services.AddScoped<IApplicationDbContext>(provider => provider.GetRequiredService<SecureDbContext>());
@@ -113,15 +117,15 @@ builder.Services.Configure<PaymentModule.Infrastructure.Configuration.OutboxProc
     builder.Configuration.GetSection("OutboxProcessing"));
 
 // Payment gateway adapters.
-// ALL adapters are registered; the provider is chosen per request by the resolver,
-// falling back to PaymentGateway:Provider. Adding a gateway = add one line here.
+// The resolver selects from the providers registered for this environment.
 builder.Services.Configure<PaymentModule.Application.Common.Configuration.PaymentGatewayOptions>(
     builder.Configuration.GetSection("PaymentGateway"));
 builder.Services.Configure<PaymentModule.Infrastructure.Configuration.PayHereOptions>(
     builder.Configuration.GetSection("PayHere"));
 
 builder.Services.AddSingleton<IPaymentGateway, PayHereAdapter>();
-builder.Services.AddSingleton<IPaymentGateway, MockAdapter>();
+if (builder.Environment.IsDevelopment())
+    builder.Services.AddSingleton<IPaymentGateway, MockAdapter>();
 
 builder.Services.AddSingleton<IPaymentGatewayResolver,
     PaymentModule.Infrastructure.Gateways.PaymentGatewayResolver>();
@@ -138,7 +142,6 @@ builder.Services.AddTransient<IS2SHeaderGenerator, S2SHeaderGenerator>();
 // New S2S helpers — HmacSigner is stateless so singleton is fine;
 // S2SResponseSigningFilter is scoped so it can receive scoped dependencies if needed.
 builder.Services.AddSingleton<HmacSigner>();
-builder.Services.AddSingleton<EnvelopeFactory>();
 builder.Services.AddSingleton<SecurityHeadersHandler>();  // signs payloads + adds HTTP headers
 builder.Services.AddSingleton<SecurityHeaderValidator>(); // validates incoming headers (replay, timestamp, HMAC)
 builder.Services.AddScoped<S2SResponseSigningFilter>();
@@ -158,12 +161,18 @@ builder.Services.AddScoped<PaymentModule.Application.Features.Payments.Webhooks.
     PaymentModule.Application.Features.Payments.Webhooks.PaymentWebhookHandler>();
 builder.Services.AddScoped<PaymentModule.Application.Features.Payments.Webhooks.IWebhookEventHandler,
     PaymentModule.Application.Features.Payments.Webhooks.CardSetupWebhookHandler>();
+builder.Services.AddScoped<PaymentModule.Application.Features.Payments.Webhooks.IWebhookEventHandler,
+    PaymentModule.Application.Features.Payments.Webhooks.RefundWebhookHandler>();
 
 // Feature-Specific Notifiers
 builder.Services.AddScoped<PaymentModule.Application.Features.Payments.Interfaces.IPaymentStatusNotifier, 
     PaymentModule.Infrastructure.Communication.Features.NotifyPaymentStatus.PaymentStatusNotifier>();
 builder.Services.AddScoped<PaymentModule.Infrastructure.Communication.Core.Outbox.IOutboxMessageHandler, 
     PaymentModule.Infrastructure.Communication.Features.NotifyPaymentStatus.PaymentStatusNotifier>();
+builder.Services.AddScoped<PaymentModule.Application.Features.Refunds.Interfaces.IRefundStatusNotifier,
+    PaymentModule.Infrastructure.Communication.Features.NotifyRefundStatus.RefundStatusNotifier>();
+builder.Services.AddScoped<PaymentModule.Infrastructure.Communication.Core.Outbox.IOutboxMessageHandler,
+    PaymentModule.Infrastructure.Communication.Features.NotifyRefundStatus.RefundStatusNotifier>();
 builder.Services.AddScoped<PaymentModule.Infrastructure.Communication.Core.Outbox.IOutboxDispatcher, 
     PaymentModule.Infrastructure.Communication.Core.Outbox.OutboxDispatcher>();
 
@@ -178,6 +187,10 @@ builder.Services.Configure<PaymentModule.Application.Common.Configuration.Reconc
     builder.Configuration.GetSection("Reconciliation"));
 builder.Services.AddScoped<PaymentModule.Application.Features.Payments.Reconciliation.IReconciliationService,
     PaymentModule.Application.Features.Payments.Reconciliation.ReconciliationService>();
+
+// Status lookups (GET /payments/transactions/{orderId}) check a pending payment with its gateway
+// at most once per order every few seconds, however often the customer presses refresh.
+builder.Services.AddSingleton<PaymentModule.Application.Features.Payments.Queries.GetPaymentStatus.ProviderCheckThrottle>();
 
 // Background Services
 builder.Services.AddHostedService<OutboxBackgroundService>();
@@ -223,14 +236,24 @@ builder.Services.AddApiVersioning(options =>
 // Controllers and OpenAPI
 // When IsNewS2sValidation = true the global filter signs every action response automatically;
 // no changes to individual controllers are required.
+builder.Services.AddScoped<PaymentModule.Api.Middleware.BadRequestExceptionFilter>();
 builder.Services.AddControllers(options =>
 {
+    // Caller mistakes (ArgumentException / ValidationException from our code) → 400, not 500.
+    options.Filters.AddService<PaymentModule.Api.Middleware.BadRequestExceptionFilter>();
     if (isNewS2s)
         options.Filters.AddService<S2SResponseSigningFilter>();
 });
 builder.Services.AddOpenApi();
 
 var app = builder.Build();
+
+if (app.Configuration.GetValue("Database:MigrateOnStartup", true))
+{
+    await using var migrationScope = app.Services.CreateAsyncScope();
+    var database = migrationScope.ServiceProvider.GetRequiredService<SecureDbContext>();
+    await database.Database.MigrateAsync();
+}
 
 if (string.Equals(communicationMode, "RabbitMq", StringComparison.OrdinalIgnoreCase))
 {
@@ -268,9 +291,10 @@ app.UseMiddleware<RequestHeaderLoggingMiddleware>();
 // Log request body safely (redacts common sensitive fields)
 app.UseMiddleware<RequestBodyLoggingMiddleware>();
 
-app.UseMiddleware<TimestampValidatorMiddleware>();   // 1. cheap  — DateTime math only
-app.UseMiddleware<IdempotencyMiddleware>();          // 2. medium — DB lookup
-app.UseMiddleware<NewS2SSecurityMiddleware>();       // 3. expensive — HMAC crypto
+app.UseMiddleware<TimestampValidatorMiddleware>();
+app.UseMiddleware<NewS2SSecurityMiddleware>();
+// Only authenticated S2S requests may look up a cached payment response.
+app.UseMiddleware<IdempotencyMiddleware>();
 
 // Routing
 app.MapControllers();

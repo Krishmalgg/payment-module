@@ -1,6 +1,7 @@
 using MediatR;
 using Microsoft.Extensions.Logging;
 using PaymentModule.Application.Features.Payments.Interfaces;
+using PaymentModule.Contracts.Events;
 using PaymentModule.Domain.Events;
 
 namespace PaymentModule.Application.Features.Payments.Events;
@@ -23,10 +24,25 @@ public class TransactionStatusChangedEventHandler : INotificationHandler<Transac
         _logger.LogInformation("Domain Event: Transaction {TransactionId} changed status from {OldStatus} to {NewStatus}", 
             notification.TransactionId, notification.OldStatus, notification.NewStatus);
 
-        // Filter: Only trigger for Pending -> Other Status change?
-        if (notification.OldStatus != "PENDING")
+        // Tell the main server about a payment's outcome: changes out of PENDING, and out of
+        // SUSPICIOUS — a suspicion (e.g. a forged webhook) is overridden when the provider's
+        // genuine answer arrives, and the main server must hear that answer too.
+        // PENDING → SUSPICIOUS itself goes out as well; the notifier routes it to the
+        // suspicious-activity destination (the alert).
+        // FAILED → COMPLETED goes out too: a late payment on an order already reported as failed.
+        // The customer was charged, so the main server must hear it (and refund or deliver).
+        var latePayment = notification.OldStatus == "FAILED" && notification.NewStatus == "COMPLETED";
+        if (notification.OldStatus is not ("PENDING" or "SUSPICIOUS")
+            && !latePayment && notification.NewStatus != "CHARGEBACK")
         {
             return;
+        }
+
+        if (latePayment)
+        {
+            _logger.LogWarning(
+                "Late payment: order {OrderId} was FAILED and is now COMPLETED. Notifying the main server.",
+                notification.OrderId);
         }
 
         // Skip webhook for REFUNDED status - refund results are returned synchronously
@@ -36,15 +52,34 @@ public class TransactionStatusChangedEventHandler : INotificationHandler<Transac
             return;
         }
 
+        if (notification.NewStatus == "SUSPICIOUS")
+        {
+            // The alert: same outbox, routed to the suspicious-activity destination, with the reason.
+            await _paymentStatusNotifier.NotifySuspiciousAsync(new SuspiciousActivityEvent
+            {
+                TransactionId = notification.TransactionId.ToString(),
+                OrderId = notification.OrderId,
+                Amount = notification.Amount,
+                Currency = notification.Currency,
+                CustomerRef = notification.CustomerRef,
+                UserEmail = notification.Email ?? string.Empty,
+                FullName = notification.FullName,
+                Status = notification.NewStatus,
+                Reason = notification.Reason ?? "Flagged as suspicious",
+                OccurredAt = DateTime.UtcNow
+            }, cancellationToken);
+            return;
+        }
+
         // Use the centralized notifier feature
         // This internally handles serialization and adding to the outbox with the correct type "PaymentStatus"
-        await _paymentStatusNotifier.NotifyAsync(new PaymentStatusPayload
+        await _paymentStatusNotifier.NotifyAsync(new PaymentStatusChangedEvent
         {
             TransactionId = notification.TransactionId,
             OrderId = notification.OrderId,
             Amount = notification.Amount,
             Currency = notification.Currency,
-            UserId = notification.UserId.ToString(),
+            CustomerRef = notification.CustomerRef,
             UserEmail = notification.Email ?? string.Empty,
             FullName = notification.FullName,
             Status = notification.NewStatus,

@@ -35,14 +35,32 @@ public class Refund
         if (Status == RefundStatus.Requested || Status == RefundStatus.Failed)
         {
             Status = RefundStatus.Processing;
+            FailureReason = null;
             UpdatedAt = DateTime.UtcNow;
         }
     }
 
-    public void MarkAsSuccess(string providerRefundRef)
+    public void MarkAsSuccess(string? providerRefundRef)
     {
         Status = RefundStatus.Success;
-        ProviderRefundRef = providerRefundRef;
+        FailureReason = null;
+        if (!string.IsNullOrWhiteSpace(providerRefundRef)) ProviderRefundRef = providerRefundRef;
+        UpdatedAt = DateTime.UtcNow;
+    }
+
+    /// <summary>
+    /// The gateway accepted the refund and will confirm it later. The refund stays PROCESSING
+    /// (its amount stays reserved) and keeps the gateway's id, so the confirmation can find it.
+    /// </summary>
+    public void AwaitProviderConfirmation(string? providerRefundRef)
+    {
+        if (!string.IsNullOrWhiteSpace(providerRefundRef)) ProviderRefundRef = providerRefundRef;
+        UpdatedAt = DateTime.UtcNow;
+    }
+
+    public void RequireVerification(string reason)
+    {
+        FailureReason = reason;
         UpdatedAt = DateTime.UtcNow;
     }
 
@@ -50,6 +68,21 @@ public class Refund
     {
         Status = RefundStatus.Failed;
         FailureReason = failureReason;
+        UpdatedAt = DateTime.UtcNow;
+    }
+
+    /// <summary>
+    /// Sets the amount for an attempt that has not succeeded. A retry of a failed refund may ask
+    /// for a different amount, so the stored amount must follow the attempt being made.
+    /// </summary>
+    public void SetAmount(decimal amount)
+    {
+        if (Status == RefundStatus.Success || Status == RefundStatus.Processing)
+        {
+            throw new InvalidOperationException($"Cannot change the amount of a refund in status {Status}.");
+        }
+
+        Amount = amount;
         UpdatedAt = DateTime.UtcNow;
     }
 

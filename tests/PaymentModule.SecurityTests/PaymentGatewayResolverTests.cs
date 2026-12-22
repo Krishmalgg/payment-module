@@ -19,6 +19,7 @@ public class PaymentGatewayResolverTests
     {
         public string Provider { get; }
         public FakeGateway(string provider) => Provider = provider;
+        public IReadOnlyCollection<string> SupportedCurrencies { get; } = ["LKR"];
 
         public Task<PaymentIntentResult> CreatePaymentIntent(
             TransactionId id, Money amount, IReadOnlyDictionary<string, string>? metadata,

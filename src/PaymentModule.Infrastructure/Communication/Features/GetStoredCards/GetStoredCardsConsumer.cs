@@ -5,6 +5,9 @@ using Microsoft.Extensions.Configuration;
 using System.Text.Json;
 using RabbitMQ.Client;
 using PaymentModule.Application.Features.Payments.Queries.GetStoredCards;
+using PaymentModule.Contracts.Cards;
+using PaymentModule.Contracts.Messaging;
+using PaymentModule.Domain.Common;
 using PaymentModule.Infrastructure.Communication.Core.Abstractions;
 using PaymentModule.Infrastructure.Communication.Core.Connection;
 using PaymentModule.Infrastructure.Communication.Core.Producers;
@@ -40,16 +43,21 @@ public class GetStoredCardsConsumer : RabbitMqBaseConsumer
             _logger.LogInformation("Processing GetStoredCards request from RabbitMQ");
 
             // Standard way: Deserialize RAW request directly
-            var request = JsonSerializer.Deserialize<GetStoredCardsQuery>(message, new JsonSerializerOptions
+            var wire = JsonSerializer.Deserialize<GetStoredCardsRequest>(message, new JsonSerializerOptions
             {
                 PropertyNameCaseInsensitive = true
             });
 
-            if (request == null || request.UserId == Guid.Empty)
+            // customerRef (the old userId name is not accepted).
+            var customerRef = wire?.CustomerRef?.Trim();
+
+            if (wire == null || string.IsNullOrEmpty(customerRef) || customerRef.Length > CustomerReference.MaxLength)
             {
                 _logger.LogWarning("Received null or invalid GetStoredCards request");
                 return true; 
             }
+
+            var request = new GetStoredCardsQuery(customerRef, wire.Provider);
 
             using var scope = _serviceProvider.CreateScope();
             var mediator = scope.ServiceProvider.GetRequiredService<IMediator>();
@@ -64,14 +72,8 @@ public class GetStoredCardsConsumer : RabbitMqBaseConsumer
             if (!string.IsNullOrEmpty(responseQueue))
             {
                 var producer = scope.ServiceProvider.GetRequiredService<RabbitMqProducer>();
-                var responsePayload = JsonSerializer.Serialize(new
-                {
-                    isSuccess = true,
-                    payload = new
-                    {
-                        cards = cards
-                    }
-                });
+                // The shared envelope (PaymentModule.Contracts): { "isSuccess": true, "payload": { "cards": [...] } }.
+                var responsePayload = JsonSerializer.Serialize(ResponseEnvelope<object>.Success(new { cards }));
 
                 // Use CorrelationId from request to match response
                 await producer.SendAsync(responseQueue, responsePayload, CancellationToken.None, properties.CorrelationId);
@@ -80,7 +82,7 @@ public class GetStoredCardsConsumer : RabbitMqBaseConsumer
             }
             else 
             {
-                _logger.LogWarning("GetStoredCards request received without ReplyTo header and no default configured. Cards fetched for {UserId} but not returned.", request.UserId);
+                _logger.LogWarning("GetStoredCards request received without ReplyTo header and no default configured. Cards fetched for {CustomerRef} but not returned.", request.CustomerRef);
             }
 
             return true;

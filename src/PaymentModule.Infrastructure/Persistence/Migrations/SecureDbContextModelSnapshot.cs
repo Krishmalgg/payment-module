@@ -224,7 +224,6 @@ namespace PaymentModule.Infrastructure.Persistence.Migrations
                     b.HasKey("RefundId");
 
                     b.HasIndex("TransactionId")
-                        .IsUnique()
                         .HasDatabaseName("idx_refunds_transaction_id");
 
                     b.ToTable("refunds", (string)null);
@@ -255,14 +254,33 @@ namespace PaymentModule.Infrastructure.Persistence.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("CustomerRef")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
                     b.Property<string>("CustomerToken")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("IsDefault")
+                        .HasColumnType("boolean");
 
                     b.Property<string>("OrderId")
                         .IsRequired()
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<Guid?>("ReplacedByCardId")
+                        .HasColumnType("uuid");
 
                     b.Property<string>("Status")
                         .IsRequired()
@@ -272,10 +290,18 @@ namespace PaymentModule.Infrastructure.Persistence.Migrations
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<Guid>("UserId")
-                        .HasColumnType("uuid");
-
                     b.HasKey("Id");
+
+                    b.HasIndex("CustomerRef")
+                        .IsUnique()
+                        .HasDatabaseName("IX_StoredCards_CustomerRef_SingleDefault")
+                        .HasFilter("\"IsDefault\" AND \"Status\" = 'ACTIVE'");
+
+                    b.HasIndex("OrderId");
+
+                    b.HasIndex("ReplacedByCardId");
+
+                    b.HasIndex("CustomerRef", "Provider");
 
                     b.ToTable("StoredCards", (string)null);
                 });
@@ -307,6 +333,12 @@ namespace PaymentModule.Infrastructure.Persistence.Migrations
                         .HasDefaultValue("LKR")
                         .HasColumnName("currency");
 
+                    b.Property<string>("CustomerRef")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("customer_ref");
+
                     b.Property<string>("Email")
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)")
@@ -323,6 +355,15 @@ namespace PaymentModule.Infrastructure.Persistence.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)")
                         .HasColumnName("order_id");
+
+                    b.Property<decimal?>("PaidAmount")
+                        .HasColumnType("decimal(10,2)")
+                        .HasColumnName("paid_amount");
+
+                    b.Property<string>("PaidCurrency")
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)")
+                        .HasColumnName("paid_currency");
 
                     b.Property<string>("Provider")
                         .IsRequired()
@@ -347,18 +388,14 @@ namespace PaymentModule.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at");
 
-                    b.Property<Guid>("UserId")
-                        .HasColumnType("uuid")
-                        .HasColumnName("user_id");
-
                     b.HasKey("Id");
+
+                    b.HasIndex("CustomerRef")
+                        .HasDatabaseName("idx_transactions_customer_ref");
 
                     b.HasIndex("OrderId")
                         .IsUnique()
                         .HasDatabaseName("idx_transactions_order_id");
-
-                    b.HasIndex("UserId")
-                        .HasDatabaseName("idx_transactions_user_id");
 
                     b.ToTable("transactions", (string)null);
                 });

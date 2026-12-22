@@ -28,6 +28,7 @@ public class ReconciliationTests
         private readonly Func<string, TransactionStatusResult> _answer;
         public string Provider { get; }
         public int QueryCount { get; private set; }
+        public IReadOnlyCollection<string> SupportedCurrencies { get; } = ["LKR"];
 
         public StubGateway(string provider, Func<string, TransactionStatusResult> answer)
         {
@@ -72,6 +73,16 @@ public class ReconciliationTests
         public Task<int> SaveChangesAsync(CancellationToken cancellationToken) =>
             base.SaveChangesAsync(cancellationToken);
 
+        // In-memory provider has no row locks; this is only used by tests that never refund.
+        // No row locks in the in-memory provider; tests run one request at a time.
+        public Task LockStoredCardsForUpdateAsync(string customerRef, CancellationToken cancellationToken) =>
+            Task.CompletedTask;
+
+        public Task<Transaction?> FindTransactionForUpdateAsync(Guid? transactionId, string? orderId, CancellationToken cancellationToken) =>
+            Transactions.FirstOrDefaultAsync(x =>
+                (transactionId.HasValue && x.Id == transactionId.Value) ||
+                (orderId != null && x.OrderId == orderId), cancellationToken);
+
         protected override void OnModelCreating(ModelBuilder b)
         {
             b.Entity<Transaction>().HasKey(x => x.Id);
@@ -92,7 +103,7 @@ public class ReconciliationTests
     private static Transaction Pending(TestDb db, string orderId, TimeSpan age,
                                        string provider = "stub", decimal amount = 350m)
     {
-        var t = new Transaction(Guid.NewGuid(), orderId, Guid.NewGuid(), amount, "LKR",
+        var t = new Transaction(Guid.NewGuid(), orderId, Guid.NewGuid().ToString(), amount, "LKR",
                                 provider, "Test Buyer", "buyer@example.com");
         db.Transactions.Add(t);
         db.SaveChanges();
@@ -161,6 +172,66 @@ public class ReconciliationTests
         await Build(db, gw).ReconcileAsync(CancellationToken.None);
 
         Assert.Contains(txn.DomainEvents, e => e.GetType().Name.Contains("StatusChanged"));
+    }
+
+    // ── SUSPICIOUS payments (e.g. flagged by a forged webhook) are not stuck ──
+
+    private static Transaction Suspicious(TestDb db, string orderId, TimeSpan age)
+    {
+        var t = Pending(db, orderId, age);
+        t.MarkAsSuspicious("Webhook signature verification failed");
+        t.ClearDomainEvents();
+        db.SaveChanges();
+        return t;
+    }
+
+    [Fact]
+    public async Task Settles_a_suspicious_payment_the_provider_reports_as_paid()
+    {
+        // A forged webhook flagged it and the genuine webhook was lost: PayHere's own answer wins.
+        using var db = NewDb();
+        var txn = Suspicious(db, "ORD-S1", TimeSpan.FromMinutes(30));
+        var gw = new StubGateway("stub", o => new TransactionStatusResult(
+            true, PaymentStatus.Completed, o, ProviderReference: "PAY-77", Amount: 350m));
+
+        var summary = await Build(db, gw).ReconcileAsync(CancellationToken.None);
+
+        Assert.Equal(1, summary.Settled);
+        Assert.Equal("COMPLETED", txn.Status);
+        Assert.Contains(txn.DomainEvents.OfType<PaymentModule.Domain.Events.TransactionStatusChangedEvent>(),
+            e => e.OldStatus == "SUSPICIOUS" && e.NewStatus == "COMPLETED");
+    }
+
+    [Fact]
+    public async Task Closes_a_suspicious_payment_the_provider_has_no_record_of()
+    {
+        // The forgery claimed "paid", but no money ever moved.
+        using var db = NewDb();
+        var txn = Suspicious(db, "ORD-S2", TimeSpan.FromHours(2));
+        var gw = new StubGateway("stub", o => TransactionStatusResult.NotFound(o));
+
+        await Build(db, gw).ReconcileAsync(CancellationToken.None);
+
+        Assert.Equal("FAILED", txn.Status);
+    }
+
+    [Fact]
+    public async Task Records_what_the_provider_charged_when_it_differs_from_the_order()
+    {
+        // The provider's search answer is the truth about the money, same as a signed webhook:
+        // the payment is settled with the charged figure, so the main server sees the mismatch.
+        using var db = NewDb();
+        var txn = Pending(db, "ORD-M1", TimeSpan.FromMinutes(30));   // order is 350 LKR
+        var gw = new StubGateway("stub", o => new TransactionStatusResult(
+            true, PaymentStatus.Completed, o, ProviderReference: "PAY-55", Amount: 3.50m, Currency: "LKR"));
+
+        await Build(db, gw).ReconcileAsync(CancellationToken.None);
+
+        Assert.Equal("COMPLETED", txn.Status);
+        Assert.Equal(3.50m, txn.PaidAmount);
+        Assert.True(txn.ChargeDiffersFromOrder);
+        var sent = Assert.Single(txn.DomainEvents.OfType<PaymentModule.Domain.Events.TransactionStatusChangedEvent>());
+        Assert.Equal(3.50m, sent.Amount);
     }
 
     // ── Safety rules ─────────────────────────────────────────────────────────

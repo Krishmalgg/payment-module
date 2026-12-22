@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using PaymentModule.Domain.Common;
 using PaymentModule.Domain.Entities;
 
 namespace PaymentModule.Infrastructure.Persistence.Configurations;
@@ -23,8 +24,10 @@ public class TransactionConfiguration : IEntityTypeConfiguration<Transaction>
             .HasMaxLength(50)
             .IsRequired();
         
-        builder.Property(x => x.UserId)
-            .HasColumnName("user_id")
+        // The caller's own customer id: any string (was a uuid "user_id" before 2.0.0).
+        builder.Property(x => x.CustomerRef)
+            .HasColumnName("customer_ref")
+            .HasMaxLength(CustomerReference.MaxLength)
             .IsRequired();
         // Payment Details
         builder.Property(x => x.Amount)
@@ -37,6 +40,19 @@ public class TransactionConfiguration : IEntityTypeConfiguration<Transaction>
             .HasMaxLength(3)
             .HasDefaultValue("LKR")
             .IsRequired();
+
+        // What the provider actually charged (null until completed / when not reported).
+        builder.Property(x => x.PaidAmount)
+            .HasColumnName("paid_amount")
+            .HasColumnType("decimal(10,2)");
+
+        builder.Property(x => x.PaidCurrency)
+            .HasColumnName("paid_currency")
+            .HasMaxLength(3);
+
+        builder.Ignore(x => x.ChargedAmount);
+        builder.Ignore(x => x.ChargedCurrency);
+        builder.Ignore(x => x.ChargeDiffersFromOrder);
         
         builder.Property(x => x.Status)
             .HasColumnName("status")
@@ -81,7 +97,7 @@ public class TransactionConfiguration : IEntityTypeConfiguration<Transaction>
             .HasDatabaseName("idx_transactions_order_id")
             .IsUnique();
         
-        builder.HasIndex(x => x.UserId)
-            .HasDatabaseName("idx_transactions_user_id");
+        builder.HasIndex(x => x.CustomerRef)
+            .HasDatabaseName("idx_transactions_customer_ref");
     }
 }

@@ -5,7 +5,7 @@ using Microsoft.Extensions.Configuration;
 using System.Text.Json;
 using RabbitMQ.Client;
 using PaymentModule.Application.Features.Refunds.Commands.ProcessRefund;
-using PaymentModule.Application.DTOs;
+using PaymentModule.Contracts.Refunds;
 using PaymentModule.Infrastructure.Communication.Core.Abstractions;
 using PaymentModule.Infrastructure.Communication.Core.Connection;
 using PaymentModule.Infrastructure.Communication.Core.Producers;
@@ -40,7 +40,7 @@ public class RefundConsumer : RabbitMqBaseConsumer
         {
             _logger.LogInformation("Received Refund message: {Message}", message);
 
-            var request = JsonSerializer.Deserialize<RefundRequestDto>(message, new JsonSerializerOptions
+            var request = JsonSerializer.Deserialize<RefundRequest>(message, new JsonSerializerOptions
             {
                 PropertyNameCaseInsensitive = true
             });
@@ -57,13 +57,8 @@ public class RefundConsumer : RabbitMqBaseConsumer
             _logger.LogInformation("Dispatching Refund for Order: {OrderId}, TransactionId: {TransactionId}", 
                 request.OrderId, request.TransactionId);
             
-            var command = new ProcessRefundCommand(
-                request.RefundId,
-                request.OrderId,
-                request.TransactionId,
-                request.Reason,
-                request.UserId
-            );
+            // customer_ref (the old user_id name is not accepted).
+            var command = ProcessRefundCommand.FromRequest(request);
 
             var result = await mediator.Send(command);
 
@@ -74,6 +69,8 @@ public class RefundConsumer : RabbitMqBaseConsumer
             {
                 var producer = scope.ServiceProvider.GetRequiredService<RabbitMqProducer>();
                 
+                // Deliberately NOT wrapped in ResponseEnvelope: the main server's refund consumer reads
+                // the bare RefundResponse from this queue. Wrapping it is a wire change for both sides.
                 var responsePayload = JsonSerializer.Serialize(result);
                 
                 await producer.SendAsync(finalResponseQueue, responsePayload, CancellationToken.None, properties.CorrelationId);

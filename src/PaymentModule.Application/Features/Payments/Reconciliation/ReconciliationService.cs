@@ -12,8 +12,12 @@ using PaymentModule.Domain.Ports;
 namespace PaymentModule.Application.Features.Payments.Reconciliation;
 
 /// <summary>
-/// One sweep: find old PENDING transactions, ask their provider what happened, apply
-/// the answer through the SAME handler a webhook uses.
+/// One sweep: find old PENDING and SUSPICIOUS transactions, ask their provider what happened,
+/// apply the answer through the SAME handler a webhook uses.
+///
+/// SUSPICIOUS ones are included because SUSPICIOUS is not final: a forged webhook flags a
+/// payment, and the provider's genuine answer must still settle it — even when the genuine
+/// webhook never arrives (lost, or the customer abandoned checkout).
 ///
 /// THE RULE THIS CLASS EXISTS TO ENFORCE:
 /// never change a payment's state because time passed — only because the provider
@@ -59,14 +63,14 @@ public class ReconciliationService : IReconciliationService
 
         var stuck = await _dbContext.Transactions
             .IgnoreQueryFilters()
-            .Where(t => t.Status == "PENDING" && t.CreatedAt < cutoff)
+            .Where(t => (t.Status == "PENDING" || t.Status == "SUSPICIOUS") && t.CreatedAt < cutoff)
             .OrderBy(t => t.CreatedAt)
             .Take(_options.BatchSize)
             .ToListAsync(ct);
 
         if (stuck.Count == 0) return ReconciliationSummary.Empty;
 
-        _logger.LogInformation("Reconciliation: {Count} transaction(s) pending longer than {Min} min.",
+        _logger.LogInformation("Reconciliation: {Count} transaction(s) pending or suspicious longer than {Min} min.",
             stuck.Count, _options.MinAgeMinutes);
 
         int settled = 0, stillPending = 0, abandoned = 0, queryFailed = 0, needsAttention = 0;
@@ -131,9 +135,8 @@ public class ReconciliationService : IReconciliationService
                     gateway.Provider, result.Status, transaction.OrderId, result.RawStatus, Format(age));
 
                 await _paymentHandler.HandleAsync(result.ToWebhookResult(), gateway.Provider, ct);
+                // The handler records the charged amount/currency and warns on a mismatch.
                 settled++;
-
-                WarnOnAmountMismatch(transaction, result);
                 continue;
             }
 
@@ -160,22 +163,6 @@ public class ReconciliationService : IReconciliationService
             _logger.LogInformation("Reconciliation sweep: {Summary}", summary);
 
         return summary;
-    }
-
-    /// <summary>
-    /// A settled amount that differs from what we recorded means our record of the
-    /// order disagrees with the provider's. Never silently overwrite it — that is a
-    /// finance question, not a code one.
-    /// </summary>
-    private void WarnOnAmountMismatch(Transaction transaction, TransactionStatusResult result)
-    {
-        if (result.Amount is { } providerAmount && providerAmount != transaction.Amount)
-        {
-            _logger.LogCritical(
-                "Reconciliation: AMOUNT MISMATCH on {OrderId}. Ours={Ours} Provider={Theirs}. " +
-                "Status applied, amount left unchanged — investigate.",
-                transaction.OrderId, transaction.Amount, providerAmount);
-        }
     }
 
     private static string Format(TimeSpan age) =>

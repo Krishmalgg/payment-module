@@ -2,31 +2,35 @@ using MediatR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using PaymentModule.Application.Common.Interfaces;
-using PaymentModule.Application.DTOs;
+using PaymentModule.Application.Features.Refunds.Interfaces;
+using PaymentModule.Contracts.Events;
+using PaymentModule.Contracts.Refunds;
 using PaymentModule.Domain.Entities;
+using PaymentModule.Domain.Enums;
 using PaymentModule.Domain.Ports;
-using Polly;
 using System.Text.Json;
 
 namespace PaymentModule.Application.Features.Refunds.Commands.ProcessRefund;
 
-public class ProcessRefundCommandHandler : IRequestHandler<ProcessRefundCommand, RefundResultDto>
+public class ProcessRefundCommandHandler : IRequestHandler<ProcessRefundCommand, RefundResponse>
 {
     private readonly IApplicationDbContext _context;
     private readonly IPaymentGatewayResolver _gateways;
     private readonly ILogger<ProcessRefundCommandHandler> _logger;
+    private readonly IRefundStatusNotifier? _notifier;
 
     public ProcessRefundCommandHandler(
         IApplicationDbContext context,
         IPaymentGatewayResolver gateways,
-        ILogger<ProcessRefundCommandHandler> logger)
+        ILogger<ProcessRefundCommandHandler> logger, IRefundStatusNotifier? notifier = null)
     {
         _context = context;
         _gateways = gateways;
         _logger = logger;
+        _notifier = notifier;
     }
 
-    public async Task<RefundResultDto> Handle(ProcessRefundCommand request, CancellationToken cancellationToken)
+    public async Task<RefundResponse> Handle(ProcessRefundCommand request, CancellationToken cancellationToken)
     {
         _logger.LogInformation("Processing refund for TransactionId: {TransactionId}, RefundId: {RefundId}",
             request.TransactionId, request.RefundId);
@@ -35,291 +39,294 @@ public class ProcessRefundCommandHandler : IRequestHandler<ProcessRefundCommand,
         if (string.IsNullOrEmpty(request.RefundId))
         {
             _logger.LogWarning("RefundId is required but was null or empty");
-            return new RefundResultDto(
-                IsSuccess: false,
-                RefundId: string.Empty,
-                Status: RefundStatus.Failed,
-                ErrorMessage: "refund_id is required"
-            );
+            return RefundFailed(string.Empty, "refund_id is required");
         }
 
         if (string.IsNullOrEmpty(request.TransactionId))
         {
             _logger.LogWarning("TransactionId is required but was null or empty");
-            return new RefundResultDto(
-                IsSuccess: false,
-                RefundId: request.RefundId,
-                Status: RefundStatus.Failed,
-                ErrorMessage: "transaction_id is required"
-            );
+            return RefundFailed(request.RefundId, "transaction_id is required");
         }
 
-        if (string.IsNullOrEmpty(request.UserId))
+        if (string.IsNullOrEmpty(request.CustomerRef))
         {
-            _logger.LogWarning("UserId is required but was null or empty");
-            return new RefundResultDto(
-                IsSuccess: false,
-                RefundId: request.RefundId,
-                Status: RefundStatus.Failed,
-                ErrorMessage: "user_id is required"
-            );
+            _logger.LogWarning("customer_ref is required but was null or empty");
+            return RefundFailed(request.RefundId, "customer_ref is required");
         }
 
-        // 1. Idempotency Check - check if refund already exists
-        var refundGuidParsed = Guid.TryParse(request.RefundId, out var refundGuid);
-        var existingRefund = await _context.Refunds
-            .FirstOrDefaultAsync(r =>
-                (refundGuidParsed && r.RefundId == refundGuid) ||
-                r.TransactionId == request.TransactionId,
-                cancellationToken);
-
-        if (existingRefund != null)
+        if (!Guid.TryParse(request.RefundId, out var refundGuid))
         {
-            _logger.LogInformation("Refund already exists for Transaction: {TransactionId} with Status: {Status}",
-                request.TransactionId, existingRefund.Status);
-
-            if (existingRefund.Status == RefundStatus.Success)
-            {
-                _logger.LogInformation("Returning SUCCESS for existing refund of Transaction: {TransactionId}", request.TransactionId);
-                return new RefundResultDto(
-                    IsSuccess: true,
-                    RefundId: existingRefund.RefundId.ToString(),
-                    Status: existingRefund.Status,
-                    ProviderRefundRef: existingRefund.ProviderRefundRef,
-                    ErrorMessage: null
-                );
-            }
-
-            if (existingRefund.Status == RefundStatus.Processing)
-            {
-                _logger.LogWarning("Refund already in progress for Transaction: {TransactionId}", request.TransactionId);
-                return new RefundResultDto(
-                    IsSuccess: false,
-                    RefundId: existingRefund.RefundId.ToString(),
-                    Status: existingRefund.Status,
-                    ErrorMessage: "Refund is already in progress"
-                );
-            }
-
-            // If FAILED or REQUESTED, continue to retry
+            _logger.LogWarning("RefundId {RefundId} is not a GUID", request.RefundId);
+            return RefundFailed(request.RefundId, "refund_id must be a GUID");
         }
 
-        // 2. Validate Transaction and Ownership
-        Transaction? transaction = null;
+        // Everything up to the reservation runs in one database transaction that holds a row lock
+        // on the payment. Without the lock, two refunds for the same payment could both read the
+        // same committed total and both pass the balance check.
+        await using var reservation = await _context.Database.BeginTransactionAsync(cancellationToken);
 
-        // Priority 1: Search by internal TransactionId (GUID)
-        if (Guid.TryParse(request.TransactionId, out var txnId))
-        {
-             transaction = await _context.Transactions.FindAsync(new object[] { txnId }, cancellationToken);
-        }
-
-        // Priority 2: Fallback Search by OrderId
-        if (transaction == null && !string.IsNullOrEmpty(request.OrderId))
-        {
-             _logger.LogInformation("Transaction not found by ID/Ref {TransactionId}, trying fallback to OrderId {OrderId}", request.TransactionId, request.OrderId);
-             
-             transaction = await _context.Transactions
-                .FirstOrDefaultAsync(t => t.OrderId == request.OrderId, cancellationToken);
-             
-                 // If found via OrderId, we should self-heal the missing ProviderRefId (if available)
-             if (transaction != null)
-             {
-                 // Check mismatched IDs if we have a request.TransactionId that is a valid GUID
-                 if (Guid.TryParse(request.TransactionId, out var reqGuidInternal) && transaction.Id != reqGuidInternal)
-                 {
-                      _logger.LogWarning("Fatal Mismatch: Transaction found by OrderId {OrderId} has ID {FoundId} but Request ID is {RequestId}. Using found transaction.", 
-                        transaction.OrderId, transaction.Id, request.TransactionId);
-                 }
-             }
-        }
-
+        var transaction = await _context.FindTransactionForUpdateAsync(
+            Guid.TryParse(request.TransactionId, out var txnId) ? txnId : null,
+            request.OrderId,
+            cancellationToken);
         if (transaction == null)
         {
             _logger.LogWarning("Transaction not found for TransactionId: {TransactionId}", request.TransactionId);
-            return new RefundResultDto(
-                IsSuccess: false,
-                RefundId: request.RefundId,
-                Status: RefundStatus.Failed,
-                ErrorMessage: "Transaction not found"
-            );
+            return RefundFailed(request.RefundId, "Transaction not found");
         }
 
         // Ownership validation
-        if (transaction.UserId.ToString() != request.UserId)
+        if (!string.Equals(transaction.CustomerRef, request.CustomerRef, StringComparison.Ordinal))
         {
-            _logger.LogWarning("Ownership validation failed. Transaction UserId: {TransactionUserId}, Request UserId: {RequestUserId}",
-                transaction.UserId, request.UserId);
-            return new RefundResultDto(
-                IsSuccess: false,
-                RefundId: request.RefundId,
-                Status: RefundStatus.Failed,
-                ErrorMessage: "Unauthorized: Transaction does not belong to user"
-            );
+            _logger.LogWarning("Ownership validation failed. Transaction customer: {TransactionCustomer}, request customer: {RequestCustomer}",
+                transaction.CustomerRef, request.CustomerRef);
+            return RefundFailed(request.RefundId, "Unauthorized: Transaction does not belong to user");
         }
 
         if (string.IsNullOrEmpty(transaction.ProviderRefId))
         {
             _logger.LogWarning("Transaction {TransactionId} does not have ProviderRefId", request.TransactionId);
-            return new RefundResultDto(
-                IsSuccess: false,
-                RefundId: request.RefundId,
-                Status: RefundStatus.Failed,
-                ErrorMessage: "Transaction does not have a provider reference ID"
+            return RefundFailed(request.RefundId, "Transaction does not have a provider reference ID");
+        }
+
+        // Route to the gateway that originally processed this transaction, so a refund
+        // always goes back to the same provider even after the default changes. The caller
+        // cannot choose: money can only be returned by the gateway that took it.
+        var gateway = _gateways.Resolve(transaction.Provider);
+        var transactionKey = transaction.Id.ToString();
+
+        // 1. Idempotency: the same RefundId is the same request. A retry gets the outcome it already has.
+        var existingRefund = await _context.Refunds
+            .FirstOrDefaultAsync(r => r.RefundId == refundGuid, cancellationToken);
+
+        if (existingRefund != null && existingRefund.TransactionId != transactionKey)
+            return RefundFailed(request.RefundId, "Refund id belongs to another payment.");
+
+        if (existingRefund?.Status == RefundStatus.Success)
+        {
+            _logger.LogInformation("Returning SUCCESS for existing refund {RefundId} of Transaction: {TransactionId}",
+                request.RefundId, request.TransactionId);
+
+            return Result(
+                IsSuccess: true,
+                RefundId: existingRefund.RefundId.ToString(),
+                Status: existingRefund.Status,
+                ProviderRefundRef: existingRefund.ProviderRefundRef,
+                ErrorMessage: null,
+                RefundType: ClassifyRefund(existingRefund.Amount, transaction.ChargedAmount),
+                RefundedAmount: existingRefund.Amount
             );
         }
 
-        // 3. Create or update refund record
-        Refund refund;
-        if (existingRefund == null)
+        if (existingRefund?.Status == RefundStatus.Processing)
         {
-            refund = new Refund(
-                Guid.Parse(request.RefundId),
-                transaction.Id.ToString(),
-                transaction.Amount,
-                transaction.Currency
+            _logger.LogWarning("Refund {RefundId} is already in progress", request.RefundId);
+            return Result(
+                IsSuccess: true,
+                RefundId: existingRefund.RefundId.ToString(),
+                Status: existingRefund.FailureReason is null && existingRefund.ProviderRefundRef is not null
+                    ? RefundStatus.Processing : "VERIFICATION_REQUIRED",
+                ProviderRefundRef: existingRefund.ProviderRefundRef,
+                ErrorMessage: existingRefund.FailureReason
             );
-            _context.Refunds.Add(refund);
         }
-        else
+
+        if (transaction.Status is not ("COMPLETED" or "PARTIALLY_REFUNDED"))
+            return RefundFailed(request.RefundId, "This payment is not eligible for a refund.");
+
+        // 2. How much is still refundable? Refunds that succeeded or are in flight both count.
+        var committed = await _context.Refunds
+            .Where(r => r.TransactionId == transactionKey
+                     && (r.Status == RefundStatus.Success || r.Status == RefundStatus.Processing))
+            .SumAsync(r => r.Amount, cancellationToken);
+
+        // Refund what the provider actually charged, which differs from the order amount when the
+        // payment was a mismatch (the main server then refunds it in full).
+        var remaining = transaction.ChargedAmount - committed;
+        if (remaining <= 0)
         {
-            refund = existingRefund;
+            return RefundFailed(request.RefundId, "Transaction has already been fully refunded");
+        }
+
+        // No amount means "refund what is left" (the full amount when nothing was refunded before).
+        var requested = request.Amount ?? remaining;
+
+        if (requested <= 0)
+        {
+            return RefundFailed(request.RefundId, "amount must be greater than zero");
+        }
+
+        if (requested > remaining)
+        {
+            return RefundFailed(request.RefundId, "amount exceeds the refundable balance of this transaction");
+        }
+
+        var refundType = ClassifyRefund(requested, transaction.ChargedAmount);
+
+        if (refundType == RefundType.PARTIAL && !gateway.SupportsPartialRefunds)
+        {
+            return RefundFailed(request.RefundId, $"{gateway.Provider} does not support partial refunds");
+        }
+
+        // 3. Reserve the amount. Save the refund as PROCESSING while the lock is still held, so a
+        //    concurrent request sees it in the committed total above.
+        var refund = existingRefund ?? new Refund(refundGuid, transactionKey, requested, transaction.ChargedCurrency);
+        if (existingRefund != null)
+        {
+            refund.SetAmount(requested);
         }
 
         refund.MarkAsProcessing();
-        await _context.SaveChangesAsync(cancellationToken);
 
-        // 4. Call the gateway with retry logic
-        var retryPolicy = Policy
-            .Handle<Exception>()
-            .WaitAndRetryAsync(
-                retryCount: 3,
-                sleepDurationProvider: retryAttempt => retryAttempt switch
-                {
-                    1 => TimeSpan.Zero,           // Immediate
-                    2 => TimeSpan.FromSeconds(10),  // +10s
-                    3 => TimeSpan.FromSeconds(60),  // +60s
-                    _ => TimeSpan.FromSeconds(60)
-                },
-                onRetry: (exception, timeSpan, retryCount, context) =>
-                {
-                    _logger.LogWarning("Retry {RetryCount} for refund {RefundId} after {Delay}s due to: {Error}",
-                        retryCount, request.RefundId, timeSpan.TotalSeconds, exception.Message);
-                    refund.IncrementRetryCount();
-                }
-            );
-
-        // Route to the gateway that originally processed this transaction, so a refund
-        // always goes back to the same provider even after the default changes.
-        var gateway = _gateways.Resolve(request.Provider ?? transaction.Provider);
-
-        // Null amount = full refund. A partial amount may not exceed the original.
-        var refundAmount = request.Amount;
-        if (refundAmount is { } requested)
+        if (existingRefund == null)
         {
-            if (requested <= 0)
-            {
-                return new RefundResultDto(
-                    IsSuccess: false,
-                    RefundId: request.RefundId,
-                    Status: RefundStatus.Failed,
-                    ErrorMessage: "amount must be greater than zero"
-                );
-            }
-
-            if (requested > transaction.Amount)
-            {
-                return new RefundResultDto(
-                    IsSuccess: false,
-                    RefundId: request.RefundId,
-                    Status: RefundStatus.Failed,
-                    ErrorMessage: $"amount {requested} exceeds the transaction amount {transaction.Amount}"
-                );
-            }
+            _context.Refunds.Add(refund);
         }
 
-        PaymentModule.Domain.ValueObjects.RefundResult? payHereResponse = null;
-        Exception? lastException = null;
+        await _context.SaveChangesAsync(cancellationToken);
+        await reservation.CommitAsync(cancellationToken);
 
+        // The reservation above makes repeat submissions safe. Resending an uncertain provider
+        // write is a separate operation and may move money a second time.
+        var gatewayAmount = refundType == RefundType.FULL ? (decimal?)null : requested;
+        PaymentModule.Domain.ValueObjects.RefundResult providerResult;
         try
         {
-            payHereResponse = await retryPolicy.ExecuteAsync(async () =>
-            {
-                _logger.LogInformation(
-                    "Attempting {Provider} refund for ProviderRefId: {ProviderRefId}, Amount: {Amount} {Currency}",
-                    gateway.Provider, transaction.ProviderRefId, refundAmount?.ToString() ?? "FULL", transaction.Currency);
-
-                var response = await gateway.RefundAsync(
-                    transaction.ProviderRefId!,
-                    refundAmount,
-                    transaction.Currency,
-                    request.Reason,
-                    cancellationToken);
-
-                _logger.LogInformation("{Provider} refund response: IsSuccess={IsSuccess}, Status={Status}, Error={Error}",
-                    gateway.Provider, response.IsSuccess, response.Status, response.ErrorMessage);
-
-                // Throw exception if response indicates failure to trigger retry
-                if (!response.IsSuccess && !string.IsNullOrEmpty(response.ErrorMessage))
-                {
-                    throw new Exception($"{gateway.Provider} refund failed: {response.ErrorMessage}");
-                }
-
-                return response;
-            });
+            providerResult = await gateway.RefundAsync(
+                transaction.ProviderRefId!, gatewayAmount, transaction.ChargedCurrency,
+                request.Reason, cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
-            lastException = ex;
-            _logger.LogError(ex, "All refund attempts failed for RefundId: {RefundId}", request.RefundId);
+            _logger.LogWarning(ex, "Refund {RefundId} requires provider verification.", request.RefundId);
+            providerResult = new(false, "UNKNOWN", null, null, IsOutcomeUnknown: true);
         }
 
-        // 5. Update refund status based on result
-        if (payHereResponse != null && payHereResponse.IsSuccess)
+        if (providerResult.IsOutcomeUnknown)
         {
-            refund.MarkAsSuccess(payHereResponse.ProviderRefundId!);
-            transaction.MarkAsRefunded();
-            transaction.MarkAsUpdated();
+            const string reason = "Verify this refund in the payment provider before sending it again.";
+            refund.RequireVerification(reason);
+            await _context.SaveChangesAsync(cancellationToken);
+            return Result(true, request.RefundId, "VERIFICATION_REQUIRED", ErrorMessage: reason);
+        }
 
+        // 5a. Accepted, final answer later: the gateway confirms by webhook (RefundWebhookHandler).
+        //     The refund stays PROCESSING, so its amount stays reserved until then.
+        if (providerResult is { IsSuccess: true, IsPending: true })
+        {
+            refund.AwaitProviderConfirmation(providerResult.ProviderRefundId);
             await _context.SaveChangesAsync(cancellationToken);
 
-            _logger.LogInformation("Refund successful for RefundId: {RefundId}, ProviderRefundId: {ProviderRefundId}",
-                request.RefundId, payHereResponse.ProviderRefundId);
+            _logger.LogInformation(
+                "Refund {RefundId} accepted by {Provider} (ref {ProviderRefundId}); awaiting its confirmation.",
+                request.RefundId, gateway.Provider, providerResult.ProviderRefundId);
 
-            return new RefundResultDto(
+            return Result(
+                IsSuccess: true,
+                RefundId: request.RefundId,
+                Status: RefundStatus.Processing,
+                ProviderRefundRef: providerResult.ProviderRefundId,
+                ErrorMessage: null,
+                RefundType: refundType,
+                RefundedAmount: requested
+            );
+        }
+
+        // 5b. Success: lock the payment again, so the status is set from the settled total.
+        if (providerResult is { IsSuccess: true })
+        {
+            await RefundSettlement.SucceedAsync(
+                _context, refund, providerResult.ProviderRefundId,
+                payment => NotifyAsync(refund, payment, error: null, cancellationToken), cancellationToken);
+
+            _logger.LogInformation("Refund successful for RefundId: {RefundId}, ProviderRefundId: {ProviderRefundId}, Type: {RefundType}",
+                request.RefundId, providerResult.ProviderRefundId, refundType);
+
+            return Result(
                 IsSuccess: true,
                 RefundId: request.RefundId,
                 Status: RefundStatus.Success,
-                ProviderRefundRef: payHereResponse.ProviderRefundId
+                ProviderRefundRef: providerResult.ProviderRefundId,
+                ErrorMessage: null,
+                RefundType: refundType,
+                RefundedAmount: requested
             );
         }
-        else
-        {
-            // 6. Move to DLQ after max retries
-            var failureReason = lastException?.Message ?? payHereResponse?.ErrorMessage ?? "Unknown error";
-            refund.MarkAsFailed(failureReason);
 
-            var failedEntry = new FailedMessage(
-                id: Guid.NewGuid(),
-                messageType: "Refund",
-                source: "payment.refund.requests",
-                communicationType: "RabbitMq",
-                payload: JsonSerializer.Serialize(request),
-                failureReason: failureReason,
-                retryCount: refund.RetryCount
-            );
+        // 5c. Failure: marking the refund FAILED releases its reserved amount.
+        var failureReason = providerResult.ErrorMessage ?? "The payment provider declined the refund.";
 
-            _context.FailedMessages.Add(failedEntry);
-            await _context.SaveChangesAsync(cancellationToken);
+        var failedEntry = new FailedMessage(
+            id: Guid.NewGuid(),
+            messageType: "Refund",
+            source: "payment.refund.requests",
+            communicationType: "RabbitMq",
+            payload: JsonSerializer.Serialize(request),
+            failureReason: failureReason,
+            retryCount: refund.RetryCount
+        );
 
-            _logger.LogError("Refund failed and moved to FailedMessages. RefundId: {RefundId}, Reason: {Reason}",
-                request.RefundId, failureReason);
+        _context.FailedMessages.Add(failedEntry);
+        await RefundSettlement.FailAsync(_context, refund, failureReason,
+            payment => NotifyAsync(refund, payment, failureReason, cancellationToken), cancellationToken);
 
-            return new RefundResultDto(
-                IsSuccess: false,
-                RefundId: request.RefundId,
-                Status: RefundStatus.Failed,
-                ErrorMessage: failureReason
-            );
-        }
+        _logger.LogError("Refund failed and moved to FailedMessages. RefundId: {RefundId}, Reason: {Reason}",
+            request.RefundId, failureReason);
+
+        return RefundFailed(request.RefundId, failureReason);
     }
+
+    // ── Helpers ──────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Whole amount returns as FULL; anything less as PARTIAL. Derived here, never stored.
+    /// </summary>
+    private Task NotifyAsync(Refund refund, Transaction? payment, string? error, CancellationToken ct) =>
+        _notifier is null || payment is null
+            ? Task.CompletedTask
+            : _notifier.NotifyAsync(new RefundStatusChangedEvent
+            {
+                RefundId = refund.RefundId.ToString(),
+                OrderId = payment.OrderId,
+                TransactionId = payment.Id,
+                CustomerRef = payment.CustomerRef,
+                Status = refund.Status,
+                Amount = refund.Amount,
+                Currency = refund.Currency,
+                ProviderRefundRef = refund.ProviderRefundRef,
+                ErrorMessage = error,
+                TransactionStatus = payment.Status,
+                OccurredAt = DateTime.UtcNow
+            }, ct);
+
+    private static RefundType ClassifyRefund(decimal refundAmount, decimal transactionAmount) =>
+        refundAmount == transactionAmount ? RefundType.FULL : RefundType.PARTIAL;
+
+    private static RefundResponse RefundFailed(string refundId, string message) =>
+        Result(
+            IsSuccess: false,
+            RefundId: refundId,
+            Status: RefundStatus.Failed,
+            ErrorMessage: message
+        );
+
+    /// <summary>Builds the shared wire response. RefundType goes on the wire as "FULL" / "PARTIAL".</summary>
+    private static RefundResponse Result(
+        bool IsSuccess,
+        string RefundId,
+        string Status,
+        string? ProviderRefundRef = null,
+        string? ErrorMessage = null,
+        RefundType? RefundType = null,
+        decimal? RefundedAmount = null) => new()
+    {
+        IsSuccess = IsSuccess,
+        RefundId = RefundId,
+        Status = Status,
+        ProviderRefundRef = ProviderRefundRef,
+        ErrorMessage = ErrorMessage,
+        RefundType = RefundType?.ToString(),
+        RefundedAmount = RefundedAmount
+    };
+
 }

@@ -1,12 +1,14 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Microsoft.Extensions.Logging;
+using PaymentModule.Api.Security;
 using PaymentModule.Application.Common.Interfaces;
 
 namespace PaymentModule.Api.Middleware;
 
 /// <summary>
-/// Runs AFTER TimestampValidatorMiddleware, BEFORE NewS2SSecurityMiddleware.
+/// Runs after S2S authentication and only on routes protected by it.
 /// Checks idempotency key — returns cached response if duplicate, stores response if new.
 /// DB logic lives in IRequestValidatorService (shared with RabbitMQ path).
 /// </summary>
@@ -22,9 +24,10 @@ public class IdempotencyMiddleware
         _logger = logger;
     }
 
-    public async Task InvokeAsync(HttpContext context, IRequestValidatorService validator)
+    public async Task InvokeAsync(HttpContext context, IRequestValidatorService validator,
+        IConfiguration configuration, SecurityHeadersHandler securityHeaders)
     {
-        if (!ShouldProcessRequest(context.Request))
+        if (!S2SSecuredPaths.IsSecured(context.Request.Path) || !ShouldProcessRequest(context.Request))
         {
             await _next(context);
             return;
@@ -55,10 +58,32 @@ public class IdempotencyMiddleware
         if (result.IsDuplicate)
         {
             _logger.LogInformation("[Idempotency] Duplicate detected — returning cached response. Key={Key}", idempotencyKey);
-            context.Response.StatusCode = 200;
+            if (string.IsNullOrWhiteSpace(result.CachedResponse))
+            {
+                context.Response.StatusCode = StatusCodes.Status409Conflict;
+                await context.Response.WriteAsJsonAsync(new { error = "Idempotency key already used." });
+                return;
+            }
+
+            var body = result.CachedResponse;
+            if (configuration.GetValue<bool>("Security:IsNewS2sValidation"))
+            {
+                using var envelope = JsonDocument.Parse(body);
+                if (envelope.RootElement.ValueKind != JsonValueKind.Object
+                    || !envelope.RootElement.TryGetProperty("payload", out var payload))
+                {
+                    context.Response.StatusCode = StatusCodes.Status409Conflict;
+                    await context.Response.WriteAsJsonAsync(new { error = "Cached response is unavailable." });
+                    return;
+                }
+
+                var request = context.Request;
+                var path = (request.PathBase + request.Path + request.QueryString).ToString();
+                securityHeaders.AddResponseHeaders(context.Response.Headers,
+                    request.Method.ToUpperInvariant(), path, payload.GetRawText());
+            }
+            context.Response.StatusCode = StatusCodes.Status200OK;
             context.Response.ContentType = "application/json";
-            var body = result.CachedResponse
-                ?? "{\"error\":\"Duplicate request — original response unavailable\"}";
             await context.Response.WriteAsync(body);
             return;
         }

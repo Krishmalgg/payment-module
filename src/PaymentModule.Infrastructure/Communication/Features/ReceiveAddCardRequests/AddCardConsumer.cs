@@ -5,6 +5,8 @@ using Microsoft.Extensions.Configuration;
 using System.Text.Json;
 using RabbitMQ.Client;
 using PaymentModule.Application.Features.Payments.Commands.AddCard;
+using PaymentModule.Contracts.Cards;
+using PaymentModule.Contracts.Messaging;
 using PaymentModule.Infrastructure.Communication.Core.Abstractions;
 using PaymentModule.Infrastructure.Communication.Core.Connection;
 using PaymentModule.Infrastructure.Communication.Core.Producers;
@@ -39,16 +41,20 @@ public class AddCardConsumer : RabbitMqBaseConsumer
         {
             _logger.LogInformation("Processing AddCard request from RabbitMQ");
 
-            var command = JsonSerializer.Deserialize<AddCardCommand>(message, new JsonSerializerOptions
+            var wire = JsonSerializer.Deserialize<AddCardRequest>(message, new JsonSerializerOptions
             {
                 PropertyNameCaseInsensitive = true
             });
 
-            if (command == null)
+            if (wire == null)
             {
                 _logger.LogWarning("Received null or invalid AddCard request");
                 return true; // Don't retry invalid data
             }
+
+            // customerRef (the old userId name is not accepted) is resolved and checked here; a bad one is answered
+            // with an error envelope by the catch below.
+            var command = AddCardCommand.FromRequest(wire);
 
             using var scope = _serviceProvider.CreateScope();
             var mediator = scope.ServiceProvider.GetRequiredService<IMediator>();
@@ -62,30 +68,8 @@ public class AddCardConsumer : RabbitMqBaseConsumer
             if (!string.IsNullOrEmpty(finalResponseQueue))
             {
                 var producer = scope.ServiceProvider.GetRequiredService<RabbitMqProducer>();
-                var envelope = new
-                {
-                    isSuccess = true,
-                    payload = new
-                    {
-                        result.Success,
-                        result.Provider,
-                        result.Action,
-                        result.OrderId,
-                        result.Url,
-                        result.Fields
-                    }
-                };
-                var responsePayload = JsonSerializer.Serialize(envelope, new JsonSerializerOptions
-                {
-                    PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-                });
-
-                Console.WriteLine($"\n[AddCardConsumer] === RESPONSE MESSAGE ===");
-                Console.WriteLine($"Queue: {finalResponseQueue}");
-                Console.WriteLine($"CorrelationId: {properties.CorrelationId}");
-                Console.WriteLine($"IsSuccess: true");
-                Console.WriteLine($"Payload:\n{responsePayload}");
-                Console.WriteLine($"=========================\n");
+                // The shared envelope (PaymentModule.Contracts), same shape as the HTTP response.
+                var responsePayload = JsonSerializer.Serialize(ResponseEnvelope<AddCardResponse>.Success(result));
 
                 await producer.SendAsync(finalResponseQueue, responsePayload, CancellationToken.None, properties.CorrelationId);
                 _logger.LogInformation(
@@ -98,7 +82,7 @@ public class AddCardConsumer : RabbitMqBaseConsumer
                 _logger.LogWarning("AddCard result not returned: No default response queue found.");
             }
 
-            _logger.LogInformation("Successfully initiated preapproval for User {UserId}. OrderId: {OrderId}", command.UserId, result.OrderId);
+            _logger.LogInformation("Successfully initiated preapproval for customer {CustomerRef}. OrderId: {OrderId}", command.CustomerRef, result.OrderId);
 
             return true;
         }
@@ -113,22 +97,7 @@ public class AddCardConsumer : RabbitMqBaseConsumer
                 var finalResponseQueue = _configuration["Messaging:RabbitMq:Queues:AddCardResponse"]
                     ?? "payment.addcard.responses";
 
-                var errorEnvelope = new
-                {
-                    isSuccess = false,
-                    error = ex.Message
-                };
-                var errorPayload = JsonSerializer.Serialize(errorEnvelope, new JsonSerializerOptions
-                {
-                    PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-                });
-
-                Console.WriteLine($"\n[AddCardConsumer] === ERROR RESPONSE ===");
-                Console.WriteLine($"Queue: {finalResponseQueue}");
-                Console.WriteLine($"CorrelationId: {properties.CorrelationId}");
-                Console.WriteLine($"IsSuccess: false");
-                Console.WriteLine($"Error: {ex.Message}");
-                Console.WriteLine($"=========================\n");
+                var errorPayload = JsonSerializer.Serialize(ResponseEnvelope<AddCardResponse>.Failure(ex.Message));
 
                 await producer.SendAsync(finalResponseQueue, errorPayload, CancellationToken.None, properties.CorrelationId);
             }

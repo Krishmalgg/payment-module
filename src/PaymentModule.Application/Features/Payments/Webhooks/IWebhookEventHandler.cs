@@ -11,11 +11,12 @@ namespace PaymentModule.Application.Features.Payments.Webhooks;
 /// refund webhooks later means adding one class and registering it.
 ///
 /// SECURITY CONTRACT — read before writing a new handler:
-/// A handler is invoked even when <see cref="WebhookResult.SignatureValid"/> is false,
-/// because an unverified notification is still worth recording as suspicious. Every
-/// implementation MUST therefore check that flag before making any state change other
-/// than marking a record suspicious or failed. Nothing in an unverified payload —
-/// including OrderId, amounts and card details — may be treated as true.
+/// A handler is also invoked when <see cref="WebhookResult.SignatureValid"/> is false. Nothing
+/// in such a payload is true — status, amounts, card details — so the ONLY thing it may do is
+/// flag the record for review (e.g. a PENDING payment → SUSPICIOUS, which alerts the main
+/// server). It must never apply the payload's outcome, create a record, fail a record, or
+/// make the record final: a forged notice must not stop the genuine one, which arrives
+/// signed later (webhook or reconciliation), from settling it.
 /// </summary>
 public interface IWebhookEventHandler
 {

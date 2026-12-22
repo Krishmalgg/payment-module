@@ -12,16 +12,12 @@ public class CurrentUserService : ICurrentUserService
         _httpContextAccessor = httpContextAccessor;
     }
 
-    public Guid? UserId
+    public string? CustomerRef
     {
         get
         {
-            var userId = _httpContextAccessor.HttpContext?.User?.FindFirstValue(ClaimTypes.NameIdentifier);
-            if (Guid.TryParse(userId, out var guid))
-            {
-                return guid;
-            }
-            return null;
+            var value = _httpContextAccessor.HttpContext?.User?.FindFirstValue(ClaimTypes.NameIdentifier)?.Trim();
+            return string.IsNullOrEmpty(value) ? null : value;
         }
     }
 }

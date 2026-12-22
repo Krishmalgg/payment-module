@@ -40,6 +40,8 @@ public class SecurityHeadersHandler
 
     /// <summary>
     /// Signs the payload and adds all security headers to a response.
+    /// Only call this for S2SSecuredPaths: the response carries x-api-key (the SDK checks it),
+    /// which must never go out on a public response.
     /// Returns the nonce, timestamp, and signature for logging/debugging.
     /// </summary>
     public (string Nonce, string Timestamp, string Signature) AddResponseHeaders(
@@ -58,11 +60,7 @@ public class SecurityHeadersHandler
         headers["x-signed-method"] = method;         // exact METHOD used in canonical
         headers["x-signed-path"]   = pathAndQuery;   // exact PATH used in canonical
 
-        Console.WriteLine($"[SecurityHeadersHandler] Response x-api-key set to: {apiKey}");
-
-        _logger.LogInformation(
-            "[SecurityHeadersHandler] Response headers signed — {M} {P} sig={Sig}",
-            method, pathAndQuery, signature[..Math.Min(12, signature.Length)] + "…");
+        _logger.LogDebug("[SecurityHeadersHandler] Response signed — {M} {P}", method, pathAndQuery);
 
         return (nonce, timestamp, signature);
     }
@@ -88,11 +86,7 @@ public class SecurityHeadersHandler
         headers["x-timestamp"] = timestamp;
         headers["x-signature"] = signature;
 
-        Console.WriteLine($"[SecurityHeadersHandler] Request x-api-key set to: {apiKey}");
-
-        _logger.LogInformation(
-            "[SecurityHeadersHandler] Request headers signed — {M} {P}",
-            method, pathAndQuery);
+        _logger.LogDebug("[SecurityHeadersHandler] Request signed — {M} {P}", method, pathAndQuery);
 
         return (nonce, timestamp, signature);
     }
@@ -108,15 +102,6 @@ public class SecurityHeadersHandler
 
         // Sign the PAYLOAD only — not the envelope wrapper
         var signature = _signer.GenerateSignature(method, pathAndQuery, payloadJson, nonce, timestamp, hmacSecret);
-
-        Console.WriteLine($"[SecurityHeadersHandler] Method   : {method}");
-        Console.WriteLine($"[SecurityHeadersHandler] Path     : {pathAndQuery}");
-        Console.WriteLine($"[SecurityHeadersHandler] Timestamp: {timestamp}");
-        Console.WriteLine($"[SecurityHeadersHandler] Nonce    : {nonce}");
-        Console.WriteLine($"[SecurityHeadersHandler] Payload  : {payloadJson}");
-        Console.WriteLine($"[SecurityHeadersHandler] Canonical: {_signer.BuildCanonical(method, pathAndQuery, timestamp, nonce, payloadJson)}");
-        Console.WriteLine($"[SecurityHeadersHandler] Signature: {signature}");
-        Console.WriteLine($"[SecurityHeadersHandler] Secret   : {_signer.MaskSecret(hmacSecret)}");
 
         return (nonce, timestamp, signature);
     }

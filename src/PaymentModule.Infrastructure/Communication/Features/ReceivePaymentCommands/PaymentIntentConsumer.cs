@@ -5,6 +5,8 @@ using Microsoft.Extensions.Configuration;
 using System.Text.Json;
 using RabbitMQ.Client;
 using PaymentModule.Application.Features.Payments.Commands.CreatePaymentIntent;
+using PaymentModule.Contracts.Messaging;
+using PaymentModule.Contracts.Payments;
 using PaymentModule.Infrastructure.Communication.Core.Abstractions;
 using PaymentModule.Infrastructure.Communication.Core.Connection;
 using PaymentModule.Infrastructure.Communication.Core.Producers;
@@ -39,17 +41,19 @@ public class PaymentIntentConsumer : RabbitMqBaseConsumer
         {
             _logger.LogInformation("Received PaymentIntent message: {Message}", message);
 
-            // Standard way: Deserialize RAW command directly
-            var command = JsonSerializer.Deserialize<CreatePaymentIntentCommand>(message, new JsonSerializerOptions
+            // The message is the shared wire request (PaymentModule.Contracts).
+            var wire = JsonSerializer.Deserialize<InitiatePaymentRequest>(message, new JsonSerializerOptions
             {
                 PropertyNameCaseInsensitive = true
             });
 
-            if (command == null)
+            if (wire == null)
             {
                 _logger.LogWarning("Failed to deserialize PaymentIntent from message");
                 return true; 
             }
+
+            var command = CreatePaymentIntentCommand.FromRequest(wire);
 
             using var scope = _serviceProvider.CreateScope();
             var mediator = scope.ServiceProvider.GetRequiredService<IMediator>();
@@ -67,35 +71,12 @@ public class PaymentIntentConsumer : RabbitMqBaseConsumer
             {
                 var producer = scope.ServiceProvider.GetRequiredService<RabbitMqProducer>();
                 
-                // Wrap response with isSuccess envelope — matches HTTP response format
-                var envelope = new { 
-                    isSuccess = true,
-                    payload = new {
-                        TransactionId = result.TransactionId,
-                        OrderId = result.OrderId,
-                        Provider = result.Provider,
-                        Action = result.Action,
-                        Status = result.Status,
-                        Url = result.Url,
-                        Fields = result.Fields
-                    }
-                };
-                var responsePayload = JsonSerializer.Serialize(envelope, new JsonSerializerOptions
-                {
-                    PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-                });
-                
-                // Log response for visibility
-                Console.WriteLine($"\n[PaymentIntentConsumer] === RESPONSE MESSAGE ===");
-                Console.WriteLine($"Queue: {finalResponseQueue}");
-                Console.WriteLine($"CorrelationId: {properties.CorrelationId}");
-                Console.WriteLine($"IsSuccess: true");
-                Console.WriteLine($"Payload:\n{responsePayload}");
-                Console.WriteLine($"=========================\n");
-                
+                // The shared envelope (PaymentModule.Contracts), same shape as the HTTP response.
+                var responsePayload = JsonSerializer.Serialize(ResponseEnvelope<InitiatePaymentResponse>.Success(result));
+
                 // CRITICAL: Send back the CorrelationId so the Main Server can "link" this response to its request
                 await producer.SendAsync(finalResponseQueue, responsePayload, CancellationToken.None, properties.CorrelationId);
-                _logger.LogInformation("Successfully sent flattened payment intent result to response queue: {Queue} (CorrelationId: {CorrelationId})", 
+                _logger.LogInformation("Successfully sent payment intent result to response queue: {Queue} (CorrelationId: {CorrelationId})", 
                     finalResponseQueue, properties.CorrelationId);
             }
             else 
@@ -117,22 +98,7 @@ public class PaymentIntentConsumer : RabbitMqBaseConsumer
                 var finalResponseQueue = _configuration["Messaging:RabbitMq:Queues:PaymentIntentResponse"]
                     ?? "payment.initiate.responses";
 
-                var errorEnvelope = new
-                {
-                    isSuccess = false,
-                    error = ex.Message
-                };
-                var errorPayload = JsonSerializer.Serialize(errorEnvelope, new JsonSerializerOptions
-                {
-                    PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-                });
-
-                Console.WriteLine($"\n[PaymentIntentConsumer] === ERROR RESPONSE ===");
-                Console.WriteLine($"Queue: {finalResponseQueue}");
-                Console.WriteLine($"CorrelationId: {properties.CorrelationId}");
-                Console.WriteLine($"IsSuccess: false");
-                Console.WriteLine($"Error: {ex.Message}");
-                Console.WriteLine($"=========================\n");
+                var errorPayload = JsonSerializer.Serialize(ResponseEnvelope<InitiatePaymentResponse>.Failure(ex.Message));
 
                 await producer.SendAsync(finalResponseQueue, errorPayload, CancellationToken.None, properties.CorrelationId);
             }

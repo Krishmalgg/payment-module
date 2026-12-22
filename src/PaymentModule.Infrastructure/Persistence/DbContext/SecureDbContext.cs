@@ -35,6 +35,48 @@ public class SecureDbContext : Microsoft.EntityFrameworkCore.DbContext, IApplica
     public Microsoft.EntityFrameworkCore.DbSet<Refund> Refunds => Set<Refund>();
     public Microsoft.EntityFrameworkCore.DbSet<FailedMessage> FailedMessages => Set<FailedMessage>();
 
+    /// <summary>
+    /// SELECT ... FOR UPDATE (PostgreSQL). The row stays locked until the surrounding
+    /// transaction commits or rolls back, so concurrent refunds on one payment queue up.
+    /// </summary>
+    public async Task<Transaction?> FindTransactionForUpdateAsync(Guid? transactionId, string? orderId, CancellationToken cancellationToken)
+    {
+        if (transactionId is { } id)
+        {
+            var byId = await Transactions
+                .FromSqlInterpolated($"SELECT * FROM transactions WHERE id = {id} FOR UPDATE")
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (byId != null)
+            {
+                return byId;
+            }
+        }
+
+        if (!string.IsNullOrEmpty(orderId))
+        {
+            return await Transactions
+                .FromSqlInterpolated($"SELECT * FROM transactions WHERE order_id = {orderId} FOR UPDATE")
+                .FirstOrDefaultAsync(cancellationToken);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// SELECT ... FOR UPDATE on the customer's StoredCards rows (PostgreSQL). A second request for
+    /// the same customer waits here until the first one commits, then reads the committed state.
+    /// </summary>
+    public async Task LockStoredCardsForUpdateAsync(string customerRef, CancellationToken cancellationToken)
+    {
+        // Serialize creation too, when there are no card rows to lock yet.
+        await Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(hashtextextended({customerRef}, 0))", cancellationToken);
+        await Database.ExecuteSqlInterpolatedAsync(
+            $@"SELECT 1 FROM ""StoredCards"" WHERE ""CustomerRef"" = {customerRef} FOR UPDATE",
+            cancellationToken);
+    }
+
     protected override void OnModelCreating(Microsoft.EntityFrameworkCore.ModelBuilder modelBuilder)
     {
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(SecureDbContext).Assembly);
@@ -42,7 +84,7 @@ public class SecureDbContext : Microsoft.EntityFrameworkCore.DbContext, IApplica
         // --- Row-Level Security (Global Query Filter) ---
         // Only allow users to see their own cards
         // IMPORTANT: System processes (webhooks, etc.) must use .IgnoreQueryFilters()
-        modelBuilder.Entity<StoredCard>().HasQueryFilter(x => x.UserId == _currentUserService.UserId);
+        modelBuilder.Entity<StoredCard>().HasQueryFilter(x => x.CustomerRef == _currentUserService.CustomerRef);
 
         // --- Column Encryption ---
         var isEncryptionEnabled = _configuration.GetValue<bool>("Security:IsEncryptStoredData");

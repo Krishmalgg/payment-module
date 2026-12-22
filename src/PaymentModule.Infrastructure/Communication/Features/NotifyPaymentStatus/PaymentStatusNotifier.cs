@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Configuration;
 using PaymentModule.Application.Common.Interfaces;
 using PaymentModule.Application.Features.Payments.Interfaces;
+using PaymentModule.Contracts.Events;
 using PaymentModule.Infrastructure.Communication.Core.Abstractions;
 using PaymentModule.Infrastructure.Communication.Core.Factory;
 using PaymentModule.Infrastructure.Communication.Core.Outbox;
@@ -37,7 +38,7 @@ public class PaymentStatusNotifier : IPaymentStatusNotifier, IOutboxMessageHandl
         _serviceProvider = serviceProvider;
     }
 
-    public async Task NotifyAsync(PaymentStatusPayload payload, CancellationToken cancellationToken = default)
+    public async Task NotifyAsync(PaymentStatusChangedEvent payload, CancellationToken cancellationToken = default)
     {
         try
         {
@@ -74,13 +75,26 @@ public class PaymentStatusNotifier : IPaymentStatusNotifier, IOutboxMessageHandl
         }
     }
 
+    /// <summary>
+    /// Queues the alert in the outbox under the same message type. HandleAsync reads its
+    /// "status" (SUSPICIOUS), routes it to the suspicious-activity destination and sends the JSON
+    /// as is, so the "reason" reaches the main server.
+    /// </summary>
+    public async Task NotifySuspiciousAsync(SuspiciousActivityEvent alert, CancellationToken cancellationToken = default)
+    {
+        var payloadJson = JsonSerializer.Serialize(alert);   // [JsonPropertyName] gives camelCase
+        await _outboxService.AddMessageAsync(MessageType, payloadJson, cancellationToken);
+        _logger.LogWarning("Suspicious-activity alert added to outbox for order {OrderId}: {Reason}",
+            alert.OrderId, alert.Reason);
+    }
+
     public async Task<ProducerResult> HandleAsync(string payload, CancellationToken cancellationToken)
     {
         var producer = _producerFactory.GetProducer();
         string? correlationId = null;
         var idempotencyKey = Guid.NewGuid().ToString();
         var timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString();
-        PaymentStatusPayload? message = null;
+        PaymentStatusChangedEvent? message = null;
 
         var isRabbitMq = string.Equals(
             _configuration["PaymentServer:CommunicationMode"] ?? _configuration["Messaging:Provider"],
@@ -96,7 +110,7 @@ public class PaymentStatusNotifier : IPaymentStatusNotifier, IOutboxMessageHandl
         try
         {
             var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
-            message = JsonSerializer.Deserialize<PaymentStatusPayload>(payload, options);
+            message = JsonSerializer.Deserialize<PaymentStatusChangedEvent>(payload, options);
 
             // Check if status is SUSPICIOUS and route accordingly
             if (message?.Status != null && message.Status.Equals("SUSPICIOUS", StringComparison.OrdinalIgnoreCase))
@@ -125,12 +139,12 @@ public class PaymentStatusNotifier : IPaymentStatusNotifier, IOutboxMessageHandl
             correlationId,
             idempotencyKey,
             timestamp);
+        // Ids and status only: the payload carries the customer's name and email.
         _logger.LogInformation(
-            "Notification payload (CorrelationId: {CorrelationId}, IdempotencyKey: {IdempotencyKey}, Timestamp: {Timestamp}): {Payload}",
-            correlationId,
-            idempotencyKey,
-            timestamp,
-            payload);
+            "Notification for order {OrderId}: status {Status} (IdempotencyKey: {IdempotencyKey})",
+            message?.OrderId,
+            message?.Status,
+            idempotencyKey);
 
         var headers = new Dictionary<string, object?>
         {

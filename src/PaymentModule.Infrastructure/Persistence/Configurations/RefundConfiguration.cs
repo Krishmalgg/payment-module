@@ -17,15 +17,15 @@ public class RefundConfiguration : IEntityTypeConfiguration<Refund>
             .HasColumnName("refund_id")
             .IsRequired();
 
-        // Idempotency Guard - TransactionId unique constraint
+        // A payment can have several refunds (partial refunds), so TransactionId is indexed, not unique.
+        // Idempotency is keyed on RefundId, the primary key.
         builder.Property(x => x.TransactionId)
             .HasColumnName("transaction_id")
             .HasMaxLength(100)
             .IsRequired();
 
         builder.HasIndex(x => x.TransactionId)
-            .HasDatabaseName("idx_refunds_transaction_id")
-            .IsUnique();
+            .HasDatabaseName("idx_refunds_transaction_id");
 
         // Provider Reference
         builder.Property(x => x.ProviderRefundRef)

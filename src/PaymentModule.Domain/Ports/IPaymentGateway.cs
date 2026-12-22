@@ -18,6 +18,29 @@ public interface IPaymentGateway
     string Provider { get; }
 
     /// <summary>
+    /// Whether this provider accepts a refund for less than the full captured amount, and more
+    /// than one refund against the same payment. Defaults to false; an adapter overrides it only
+    /// once the provider's rules are confirmed.
+    /// </summary>
+    bool SupportsPartialRefunds => false;
+
+    /// <summary>True if rebuilding a pending setup's checkout form does not create any provider-side operation.</summary>
+    bool CanRebuildCardSetupAction => false;
+
+    /// <summary>
+    /// ISO 4217 codes this provider accepts (upper case). Gateways differ (PayPal has no LKR,
+    /// for example), so each adapter declares its own list and a payment is checked against
+    /// the gateway that will actually take it. Deliberately has no default: a new adapter
+    /// must state what it supports rather than silently accept everything.
+    /// </summary>
+    IReadOnlyCollection<string> SupportedCurrencies { get; }
+
+    /// <summary>Whether <paramref name="currency"/> is in <see cref="SupportedCurrencies"/>, ignoring case.</summary>
+    bool SupportsCurrency(string? currency) =>
+        !string.IsNullOrWhiteSpace(currency)
+        && SupportedCurrencies.Contains(currency.Trim(), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
     /// Starts a payment. When <paramref name="paymentMethodToken"/> is supplied the
     /// adapter may charge the saved card immediately instead of returning a checkout action.
     /// </summary>

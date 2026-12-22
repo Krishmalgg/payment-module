@@ -3,14 +3,19 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using PaymentModule.Application.Common.Interfaces;
 using PaymentModule.Application.Common.Mappings;
+using PaymentModule.Application.Features.Payments.Common;
+using PaymentModule.Contracts.Common;
+using PaymentModule.Contracts.Payments;
+using PaymentModule.Domain.Common;
 using PaymentModule.Domain.Entities;
+using PaymentModule.Domain.Enums;
 using PaymentModule.Domain.Ports;
 using PaymentModule.Domain.ValueObjects;
 
 namespace PaymentModule.Application.Features.Payments.Commands.CreatePaymentIntent;
 
 public class CreatePaymentIntentCommandHandler
-    : IRequestHandler<CreatePaymentIntentCommand, CreatePaymentIntentResponse>
+    : IRequestHandler<CreatePaymentIntentCommand, InitiatePaymentResponse>
 {
     private readonly IPaymentGatewayResolver _gateways;
     private readonly IApplicationDbContext _dbContext;
@@ -26,26 +31,45 @@ public class CreatePaymentIntentCommandHandler
         _logger = logger;
     }
 
-    public async Task<CreatePaymentIntentResponse> Handle(
+    public async Task<InitiatePaymentResponse> Handle(
         CreatePaymentIntentCommand request,
         CancellationToken cancellationToken)
     {
         if (string.IsNullOrEmpty(request.OrderId))
             throw new ArgumentException("OrderId is required");
 
-        if (!Guid.TryParse(request.UserData?.UserId, out var userIdGuid))
-            throw new ArgumentException("UserId must be a valid GUID");
+        // userData.customerRef identifies the customer (the old userId name is not accepted).
+        if (request.UserData is null)
+            throw new ArgumentException("UserData is required");
 
-        var user = request.UserData!;
+        var user = request.UserData;
+        var customerRef = CustomerReference.Normalize(user.ResolveCustomerRef(), "UserData.CustomerRef");
+
+        // Saved cards are paid with by id only. A raw token would be charged without any check
+        // of who owns it or whether it was deleted, so it is refused outright.
+        if (user.HasRawToken())
+            throw new ArgumentException(
+                "Raw card tokens are not accepted. To pay with a saved card, send UserData.PaymentMethodId " +
+                "(the card's id from GET /payments/stored-cards) and Provider.");
+
+        // A stored card decides the gateway: its token only works with the gateway that
+        // issued it. Load it first so the gateway is chosen from the card, not the request.
+        var storedCard = await FindStoredCardAsync(user, customerRef, cancellationToken);
 
         // Which provider handles this payment. No hardcoded provider name anywhere below.
-        var gateway = _gateways.Resolve(request.Provider);
+        var gateway = ResolveGateway(request.Provider, storedCard);
 
-        // Resolve the stored-card token. Preferring PaymentMethodId means the raw token
-        // never has to leave the server, which is why that path exists.
-        var token = await ResolvePaymentMethodTokenAsync(user, userIdGuid, cancellationToken);
+        // Each gateway accepts its own set of currencies (PayPal has no LKR, for example),
+        // so this can only be checked once the gateway is known.
+        if (!gateway.SupportsCurrency(request.Currency))
+            throw new ArgumentException(
+                $"{gateway.Provider} does not accept {request.Currency.ToUpperInvariant()}. " +
+                $"Accepted: {string.Join(", ", gateway.SupportedCurrencies)}");
 
-        var metadata = BuildMetadata(request, user);
+        // The token only ever comes from our own database, for a card this user owns.
+        var token = storedCard?.CustomerToken;
+
+        var metadata = CustomerMetadata.Build(user, request.OrderId, request.Metadata);
 
         var displayName = user.ResolveDisplayName();
         if (string.IsNullOrWhiteSpace(displayName))
@@ -55,7 +79,7 @@ public class CreatePaymentIntentCommandHandler
         var transaction = new Transaction(
             Guid.NewGuid(),
             request.OrderId!,
-            userIdGuid,
+            customerRef,
             request.Amount,
             request.Currency,
             gateway.Provider.ToUpperInvariant(),
@@ -70,8 +94,26 @@ public class CreatePaymentIntentCommandHandler
         }
         catch (DbUpdateException)
         {
-            // The webhook may have created the record before we finished this save.
-            _logger.LogWarning("Transaction {OrderId} was already registered (likely by webhook).", transaction.OrderId);
+            _dbContext.Transactions.Remove(transaction);
+            var existing = await _dbContext.Transactions.AsNoTracking()
+                .SingleOrDefaultAsync(t => t.OrderId == request.OrderId, cancellationToken);
+            if (existing is null) throw;
+            if (!string.Equals(existing.CustomerRef, customerRef, StringComparison.Ordinal)
+                || existing.Amount != request.Amount
+                || !string.Equals(existing.Currency, request.Currency, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(existing.Provider, gateway.Provider, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("This order already exists with different payment details.");
+
+            var status = Enum.TryParse<PaymentStatus>(existing.Status, ignoreCase: true, out var parsedStatus)
+                ? parsedStatus : PaymentStatus.Pending;
+            return new InitiatePaymentResponse
+            {
+                TransactionId = existing.Id.ToString(),
+                OrderId = existing.OrderId,
+                Provider = gateway.Provider,
+                Action = CheckoutAction.None.ToWire(),
+                Status = status.ToWire()
+            };
         }
 
         var result = await gateway.CreatePaymentIntent(
@@ -81,35 +123,67 @@ public class CreatePaymentIntentCommandHandler
             cancellationToken,
             token);
 
+        if (result.Status == PaymentStatus.Failed)
+        {
+            transaction.MarkAsFailed();
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }
+
         _logger.LogInformation(
             "Gateway {Provider} returned action={Action} status={Status} for Order {OrderId}",
             result.Provider, result.Action, result.Status, request.OrderId);
 
-        return new CreatePaymentIntentResponse(
-            TransactionId: transaction.Id.ToString(),
-            OrderId: transaction.OrderId,
-            Provider: result.Provider,
-            Action: result.Action.ToWire(),
-            Status: result.Status.ToWire(),
-            Url: result.Url,
-            Fields: result.Fields);
+        return new InitiatePaymentResponse
+        {
+            TransactionId = transaction.Id.ToString(),
+            OrderId = transaction.OrderId,
+            Provider = result.Provider,
+            Action = result.Action.ToWire(),
+            Status = result.Status.ToWire(),
+            Url = result.Url,
+            Fields = result.Fields
+        };
     }
 
     /// <summary>
-    /// Turns a PaymentMethodId into the provider token by looking it up for THIS user.
-    /// Scoping the lookup by UserId is what stops one user charging another user's card.
+    /// Picks the gateway. With a stored card the request must name the card's own provider:
+    /// a missing or different one is refused rather than silently overridden, because the
+    /// customer chose a gateway and should be told their card cannot be used with it.
     /// </summary>
-    private async Task<string?> ResolvePaymentMethodTokenAsync(
+    private IPaymentGateway ResolveGateway(string? requestedProvider, StoredCard? storedCard)
+    {
+        if (storedCard is null)
+            return _gateways.Resolve(requestedProvider);
+
+        if (string.IsNullOrWhiteSpace(requestedProvider))
+            throw new ArgumentException(
+                $"Provider is required when paying with a saved card (stored card {storedCard.Id} uses {storedCard.Provider}).");
+
+        if (!string.Equals(requestedProvider.Trim(), storedCard.Provider, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException(
+                $"Stored card {storedCard.Id} was saved with {storedCard.Provider} and cannot be charged through {requestedProvider}.");
+        }
+
+        return _gateways.Resolve(storedCard.Provider);
+    }
+
+    /// <summary>
+    /// Loads the stored card named by PaymentMethodId, for THIS user only.
+    /// Scoping the lookup by CustomerRef is what stops one user charging another user's card.
+    /// Returns null when the request does not use a stored card.
+    /// </summary>
+    private async Task<StoredCard?> FindStoredCardAsync(
         UserData user,
-        Guid userId,
+        string customerRef,
         CancellationToken ct)
     {
         if (user.PaymentMethodId is not { } cardId)
-            return user.ResolvedToken;
+            return null;
 
         var card = await _dbContext.StoredCards
             .IgnoreQueryFilters()
-            .FirstOrDefaultAsync(c => c.Id == cardId && c.UserId == userId && c.Status == "ACTIVE", ct);
+            .FirstOrDefaultAsync(c => c.Id == cardId && c.CustomerRef == customerRef && c.Status == "ACTIVE", ct);
 
         if (card is null)
         {
@@ -117,41 +191,6 @@ public class CreatePaymentIntentCommandHandler
                 $"Stored card {cardId} was not found, is not active, or does not belong to this user.");
         }
 
-        return card.CustomerToken;
-    }
-
-    /// <summary>
-    /// Builds the neutral metadata bag handed to the adapter. Adapters decide how to
-    /// transmit it (PayHere uses custom_1/custom_2; Stripe uses its metadata object).
-    /// </summary>
-    private static Dictionary<string, string> BuildMetadata(
-        CreatePaymentIntentCommand request,
-        UserData user)
-    {
-        var metadata = request.Metadata is not null
-            ? new Dictionary<string, string>(request.Metadata)
-            : new Dictionary<string, string>();
-
-        var (firstName, lastName) = user.ResolveName();
-        var billing = user.ResolveBilling();
-
-        void Set(string key, string? value)
-        {
-            if (!string.IsNullOrWhiteSpace(value)) metadata[key] = value;
-        }
-
-        Set("order_id", request.OrderId);
-        Set("user_id", user.UserId);
-        Set("email", user.Email);
-        Set("first_name", firstName);
-        Set("last_name", lastName);
-        Set("address", billing.Line1);
-        Set("address_line2", billing.Line2);
-        Set("city", billing.City);
-        Set("state", billing.State);
-        Set("postal_code", billing.PostalCode);
-        Set("country", billing.Country);
-
-        return metadata;
+        return card;
     }
 }

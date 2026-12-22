@@ -36,24 +36,29 @@ public class RequestBodyLoggingMiddleware
 
             var preview = fullBody.Length > MaxLogBytes ? fullBody.Substring(0, MaxLogBytes) + "...(truncated)" : fullBody;
 
-            if (!string.IsNullOrEmpty(context.Request.ContentType) &&
-                context.Request.ContentType.Contains("application/json", StringComparison.OrdinalIgnoreCase))
+            // Only redacted bodies are logged. Anything that cannot be redacted (invalid JSON,
+            // other content types) is logged as its length only.
+            var contentType = context.Request.ContentType ?? "";
+            string? redacted = null;
+            if (contentType.Contains("application/json", StringComparison.OrdinalIgnoreCase))
             {
                 try
                 {
                     using var doc = JsonDocument.Parse(preview);
-                    var redacted = RedactJson(doc.RootElement);
-                    _logger.LogInformation("[Body Logger] {Method} {Path} Payload: {Payload}", context.Request.Method, context.Request.Path, redacted);
+                    redacted = RedactJson(doc.RootElement);
                 }
-                catch (JsonException)
-                {
-                    _logger.LogInformation("[Body Logger] {Method} {Path} Payload (raw-preview): {Payload}", context.Request.Method, context.Request.Path, preview);
-                }
+                catch (JsonException) { /* not loggable */ }
             }
-            else
+            else if (contentType.Contains("application/x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase))
             {
-                _logger.LogInformation("[Body Logger] {Method} {Path} Payload (raw-preview): {Payload}", context.Request.Method, context.Request.Path, preview);
+                redacted = RedactForm(preview);
             }
+
+            if (redacted is not null)
+                _logger.LogInformation("[Body Logger] {Method} {Path} Payload: {Payload}", context.Request.Method, context.Request.Path, redacted);
+            else
+                _logger.LogInformation("[Body Logger] {Method} {Path} Payload not logged ({ContentType}, {Length} chars)",
+                    context.Request.Method, context.Request.Path, contentType, fullBody.Length);
         }
         catch (Exception ex)
         {
@@ -63,7 +68,20 @@ public class RequestBodyLoggingMiddleware
         await _next(context);
     }
 
-    private static string RedactJson(JsonElement element)
+    /// <summary>Form body (a=b&amp;c=d, e.g. PayHere notifications) with sensitive values masked.</summary>
+    public static string RedactForm(string body)
+    {
+        var parts = body.Split('&', StringSplitOptions.RemoveEmptyEntries).Select(pair =>
+        {
+            var eq = pair.IndexOf('=');
+            var rawKey = eq < 0 ? pair : pair[..eq];
+            var key = Uri.UnescapeDataString(rawKey.Replace('+', ' '));
+            return IsSensitiveKey(key) ? $"{rawKey}=***REDACTED***" : pair;
+        });
+        return string.Join('&', parts);
+    }
+
+    public static string RedactJson(JsonElement element)
     {
         using var ms = new MemoryStream();
         using var writer = new Utf8JsonWriter(ms);
@@ -121,10 +139,22 @@ public class RequestBodyLoggingMiddleware
         }
     }
 
-    private static bool IsSensitiveKey(string key)
+    // Compared after lower-casing and removing '_', '-' and spaces, so "first_name",
+    // "firstName" and "First-Name" all match "firstname".
+    private static readonly HashSet<string> SensitiveKeys = new(StringComparer.Ordinal)
     {
-        var s = key.Trim().ToLowerInvariant();
-        var sensitive = new[] { "cardnumber", "card_number", "cvv", "cvv2", "pan", "password", "token", "secret", "apikey", "api_key", "x-api-key", "x-signature", "x-hmac-signature" };
-        return sensitive.Contains(s);
+        // card and credential data
+        "cardnumber", "cardno", "cvv", "cvv2", "pan", "cardexpiry", "cardholdername",
+        "password", "apikey", "xapikey", "xsignature", "xhmacsignature", "md5sig", "signature",
+        // customer personal data
+        "email", "phone", "mobile", "firstname", "lastname", "fullname", "name",
+        "address", "line1", "line2", "city", "state", "postalcode", "zip",
+    };
+
+    public static bool IsSensitiveKey(string key)
+    {
+        var s = new string(key.Where(c => c is not ('_' or '-' or ' ')).ToArray()).ToLowerInvariant();
+        // any *token* (customer_token, paymentMethodToken...) or *secret* field
+        return SensitiveKeys.Contains(s) || s.Contains("token") || s.Contains("secret");
     }
 }

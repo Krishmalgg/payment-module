@@ -1,6 +1,8 @@
+using PaymentModule.Contracts.Cards;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
 using PaymentModule.Application.Common.Interfaces;
+using PaymentModule.Application.Common.Mappings;
 using Microsoft.Extensions.Logging;
 
 namespace PaymentModule.Application.Features.Payments.Queries.GetStoredCards;
@@ -19,34 +21,38 @@ public class GetStoredCardsQueryHandler : IRequestHandler<GetStoredCardsQuery, L
     public async Task<List<StoredCardDto>> Handle(GetStoredCardsQuery request, CancellationToken cancellationToken)
     {
         // Use IgnoreQueryFilters to bypass RLS and allow S2S access to any user's cards
-        _logger.LogInformation("GetStoredCards request for UserId: {UserId}", request.UserId);
-        var cards = await _dbContext.StoredCards
+        _logger.LogInformation("GetStoredCards request for customer: {CustomerRef}, Provider: {Provider}",
+            request.CustomerRef, request.Provider ?? "(any)");
+
+        var query = _dbContext.StoredCards
             .IgnoreQueryFilters()
-            .Where(x => x.UserId == request.UserId && x.Status == "ACTIVE")
+            .Where(x => x.CustomerRef == request.CustomerRef && x.Status == "ACTIVE");
+
+        // Providers are stored as canonical lowercase keys, so normalise the filter the same way.
+        if (!string.IsNullOrWhiteSpace(request.Provider))
+        {
+            var provider = request.Provider.Trim().ToLowerInvariant();
+            query = query.Where(x => x.Provider == provider);
+        }
+
+        // Default card first, then newest. Only ACTIVE cards are listed, so DELETED and
+        // DUPLICATE cards never appear.
+        var cards = await query
+            .OrderByDescending(x => x.IsDefault)
+            .ThenByDescending(x => x.CreatedAt)
             .Select(x => new StoredCardDto
             {
                 Id = x.Id,
+                Provider = x.Provider,
                 CardHolderName = x.CardHolderName,
-                CardNo = MaskCardNumber(x.CardNo), // Ensure we don't return full number if it was raw, but here it's decrypted
+                CardNo = CardNumberMasking.Mask(x.CardNo), // Ensure we don't return full number if it was raw, but here it's decrypted
                 CardExpiry = x.CardExpiry,
                 Brand = x.CardType,
-                Token = x.CustomerToken
+                IsDefault = x.IsDefault
             })
             .ToListAsync(cancellationToken);
-        // Never log the DTOs themselves — they carry chargeable provider tokens.
-        _logger.LogInformation("Fetched {Count} stored cards for UserId {UserId}", cards.Count, request.UserId);
+        _logger.LogInformation("Fetched {Count} stored cards for customer {CustomerRef}", cards.Count, request.CustomerRef);
 
         return cards;
-    }
-
-    private static string MaskCardNumber(string cardNo)
-    {
-        // If the provider already returned a masked number, leave it alone
-        if (cardNo.Contains('*')) return cardNo;
-        
-        // Otherwise mask all but last 4
-        if (string.IsNullOrEmpty(cardNo) || cardNo.Length < 4) return cardNo;
-        
-        return new string('*', cardNo.Length - 4) + cardNo[^4..];
     }
 }
