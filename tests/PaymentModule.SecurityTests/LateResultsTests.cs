@@ -440,8 +440,8 @@ public class LateResultsTests
                 (transactionId.HasValue && x.Id == transactionId.Value) ||
                 (orderId != null && x.OrderId == orderId), cancellationToken);
 
-        public Task LockStoredCardsForUpdateAsync(string customerRef, CancellationToken cancellationToken) =>
-            Task.CompletedTask;
+        public Task<T> ExecuteStoredCardWriteAsync<T>(
+            Func<CancellationToken, Task<T>> write, CancellationToken cancellationToken) => write(cancellationToken);
 
         protected override void OnModelCreating(ModelBuilder b)
         {

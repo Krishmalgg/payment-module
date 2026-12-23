@@ -21,12 +21,10 @@ public interface IApplicationDbContext
     Task<Transaction?> FindTransactionForUpdateAsync(Guid? transactionId, string? orderId, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Locks every stored card of <paramref name="customerRef"/> until the current database transaction
-    /// ends, so changes to one customer's cards (default switch, delete, duplicate replacement) run one
-    /// at a time. Must be called inside <see cref="DatabaseFacade.BeginTransactionAsync(CancellationToken)"/>,
-    /// before the cards are loaded.
+    /// Runs a saved-card write and its reads in one transaction, retrying concurrency conflicts.
+    /// The delegate can run more than once, so keep gateway calls and other external effects outside it.
     /// </summary>
-    Task LockStoredCardsForUpdateAsync(string customerRef, CancellationToken cancellationToken);
+    Task<T> ExecuteStoredCardWriteAsync<T>(Func<CancellationToken, Task<T>> write, CancellationToken cancellationToken);
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken);
 }

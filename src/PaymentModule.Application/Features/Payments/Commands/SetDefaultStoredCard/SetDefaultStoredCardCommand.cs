@@ -23,11 +23,11 @@ public class SetDefaultStoredCardCommandHandler : IRequestHandler<SetDefaultStor
         _logger = logger;
     }
 
-    public async Task<bool> Handle(SetDefaultStoredCardCommand request, CancellationToken ct)
-    {
-        await using var tx = await _db.Database.BeginTransactionAsync(ct);
-        await _db.LockStoredCardsForUpdateAsync(request.CustomerRef, ct);
+    public Task<bool> Handle(SetDefaultStoredCardCommand request, CancellationToken ct) =>
+        _db.ExecuteStoredCardWriteAsync(token => UpdateCardAsync(request, token), ct);
 
+    private async Task<bool> UpdateCardAsync(SetDefaultStoredCardCommand request, CancellationToken ct)
+    {
         var activeCards = await _db.StoredCards
             .IgnoreQueryFilters()
             .Where(c => c.CustomerRef == request.CustomerRef && c.Status == StoredCardStatus.Active)
@@ -52,7 +52,6 @@ public class SetDefaultStoredCardCommandHandler : IRequestHandler<SetDefaultStor
         card.MakeDefault();
         await _db.SaveChangesAsync(ct);
 
-        await tx.CommitAsync(ct);
 
         _logger.LogInformation("Stored card {CardId} is now the default for customer {CustomerRef}.", card.Id, request.CustomerRef);
         return true;

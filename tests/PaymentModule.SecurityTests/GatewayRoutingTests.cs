@@ -85,11 +85,9 @@ public class GatewayRoutingTests
         public Task<int> SaveChangesAsync(CancellationToken cancellationToken) =>
             base.SaveChangesAsync(cancellationToken);
 
-        // No row locks in the in-memory provider; tests run one request at a time.
 
-        public Task LockStoredCardsForUpdateAsync(string customerRef, CancellationToken cancellationToken) =>
-
-            Task.CompletedTask;
+        public Task<T> ExecuteStoredCardWriteAsync<T>(
+            Func<CancellationToken, Task<T>> write, CancellationToken cancellationToken) => write(cancellationToken);
 
 
         public Task<Transaction?> FindTransactionForUpdateAsync(Guid? transactionId, string? orderId, CancellationToken cancellationToken) =>

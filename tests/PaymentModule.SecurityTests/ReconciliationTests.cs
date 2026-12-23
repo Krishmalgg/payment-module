@@ -74,9 +74,8 @@ public class ReconciliationTests
             base.SaveChangesAsync(cancellationToken);
 
         // In-memory provider has no row locks; this is only used by tests that never refund.
-        // No row locks in the in-memory provider; tests run one request at a time.
-        public Task LockStoredCardsForUpdateAsync(string customerRef, CancellationToken cancellationToken) =>
-            Task.CompletedTask;
+        public Task<T> ExecuteStoredCardWriteAsync<T>(
+            Func<CancellationToken, Task<T>> write, CancellationToken cancellationToken) => write(cancellationToken);
 
         public Task<Transaction?> FindTransactionForUpdateAsync(Guid? transactionId, string? orderId, CancellationToken cancellationToken) =>
             Transactions.FirstOrDefaultAsync(x =>

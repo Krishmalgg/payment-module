@@ -26,11 +26,11 @@ public class DeleteStoredCardCommandHandler : IRequestHandler<DeleteStoredCardCo
         _logger = logger;
     }
 
-    public async Task<bool> Handle(DeleteStoredCardCommand request, CancellationToken ct)
-    {
-        await using var tx = await _db.Database.BeginTransactionAsync(ct);
-        await _db.LockStoredCardsForUpdateAsync(request.CustomerRef, ct);
+    public Task<bool> Handle(DeleteStoredCardCommand request, CancellationToken ct) =>
+        _db.ExecuteStoredCardWriteAsync(token => UpdateCardAsync(request, token), ct);
 
+    private async Task<bool> UpdateCardAsync(DeleteStoredCardCommand request, CancellationToken ct)
+    {
         // The card itself plus the user's ACTIVE cards (candidates for the new default).
         var cards = await _db.StoredCards
             .IgnoreQueryFilters()
@@ -66,7 +66,6 @@ public class DeleteStoredCardCommandHandler : IRequestHandler<DeleteStoredCardCo
             await _db.SaveChangesAsync(ct);
         }
 
-        await tx.CommitAsync(ct);
 
         _logger.LogInformation(
             "Stored card {CardId} ({Masked}) deleted for customer {CustomerRef}. New default: {NewDefault}",

@@ -67,31 +67,10 @@ public class AddCardCommandHandler : IRequestHandler<AddCardCommand, AddCardResp
             ? request.OrderId
             : "CARD_" + Guid.NewGuid().ToString("N").ToUpperInvariant()[..12];
 
-        await using var reservation = _context.Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL"
-            ? await _context.Database.BeginTransactionAsync(cancellationToken)
-            : null;
-        if (reservation is not null)
-            await _context.LockStoredCardsForUpdateAsync(request.CustomerRef, cancellationToken);
-
-        var existing = await _context.StoredCards.IgnoreQueryFilters().AsNoTracking()
-            .Where(c => c.CustomerRef == request.CustomerRef && c.OrderId == orderId)
-            .OrderByDescending(c => c.CreatedAt)
-            .FirstOrDefaultAsync(cancellationToken);
-        if (existing is null)
-        {
-            _context.StoredCards.Add(new StoredCard(Guid.NewGuid(), request.CustomerRef, orderId, gateway.Provider));
-            await _context.SaveChangesAsync(cancellationToken);
-        }
-        else
-        {
-            if (string.IsNullOrWhiteSpace(request.Provider))
-                gateway = _gateways.Resolve(existing.Provider);
-            else if (!string.Equals(existing.Provider, gateway.Provider, StringComparison.OrdinalIgnoreCase))
-                throw new ArgumentException("This card setup already belongs to another provider.");
-        }
-
-        if (reservation is not null)
-            await reservation.CommitAsync(cancellationToken);
+        var existing = await _context.ExecuteStoredCardWriteAsync(
+            ct => ReserveSetupAsync(request, orderId, gateway.Provider, ct), cancellationToken);
+        if (existing is not null && string.IsNullOrWhiteSpace(request.Provider))
+            gateway = _gateways.Resolve(existing.Provider);
 
         // A PayHere form is generated locally and can be rebuilt for the same pending setup.
         // Other adapters may create a new setup remotely, so their retries poll the existing setup.
@@ -128,5 +107,27 @@ public class AddCardCommandHandler : IRequestHandler<AddCardCommand, AddCardResp
             Url = setup.Url,
             Fields = setup.Fields
         };
+    }
+
+    private async Task<StoredCard?> ReserveSetupAsync(
+        AddCardCommand request, string orderId, string provider, CancellationToken ct)
+    {
+        var existing = await _context.StoredCards.IgnoreQueryFilters().AsNoTracking()
+            .Where(card => card.CustomerRef == request.CustomerRef && card.OrderId == orderId)
+            .OrderByDescending(card => card.CreatedAt)
+            .FirstOrDefaultAsync(ct);
+
+        if (existing is null)
+        {
+            _context.StoredCards.Add(new StoredCard(Guid.NewGuid(), request.CustomerRef, orderId, provider));
+            await _context.SaveChangesAsync(ct);
+        }
+        else if (!string.IsNullOrWhiteSpace(request.Provider)
+                 && !string.Equals(existing.Provider, provider, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("This card setup already belongs to another provider.");
+        }
+
+        return existing;
     }
 }

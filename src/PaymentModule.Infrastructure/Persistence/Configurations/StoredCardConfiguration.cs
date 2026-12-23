@@ -7,6 +7,8 @@ namespace PaymentModule.Infrastructure.Persistence.Configurations;
 
 public class StoredCardConfiguration : IEntityTypeConfiguration<StoredCard>
 {
+    internal const string SingleDefaultIndexName = "IX_StoredCards_CustomerRef_SingleDefault";
+
     public void Configure(EntityTypeBuilder<StoredCard> builder)
     {
         builder.ToTable("StoredCards");
@@ -57,7 +59,7 @@ public class StoredCardConfiguration : IEntityTypeConfiguration<StoredCard>
         // At most one default card per customer among ACTIVE cards. Deleted / replaced cards
         // have IsDefault cleared, and the filter keeps them out even if one were left set.
         builder.HasIndex(t => t.CustomerRef)
-            .HasDatabaseName("IX_StoredCards_CustomerRef_SingleDefault")
+            .HasDatabaseName(SingleDefaultIndexName)
             .IsUnique()
             .HasFilter(@"""IsDefault"" AND ""Status"" = 'ACTIVE'");
 

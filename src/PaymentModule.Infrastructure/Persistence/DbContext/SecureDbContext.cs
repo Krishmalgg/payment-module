@@ -1,4 +1,8 @@
+using System.Data;
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
+using PaymentModule.Infrastructure.Persistence.Configurations;
 using PaymentModule.Domain.Common;
 using PaymentModule.Domain.Entities;
 
@@ -35,46 +39,74 @@ public class SecureDbContext : Microsoft.EntityFrameworkCore.DbContext, IApplica
     public Microsoft.EntityFrameworkCore.DbSet<Refund> Refunds => Set<Refund>();
     public Microsoft.EntityFrameworkCore.DbSet<FailedMessage> FailedMessages => Set<FailedMessage>();
 
-    /// <summary>
-    /// SELECT ... FOR UPDATE (PostgreSQL). The row stays locked until the surrounding
-    /// transaction commits or rolls back, so concurrent refunds on one payment queue up.
-    /// </summary>
-    public async Task<Transaction?> FindTransactionForUpdateAsync(Guid? transactionId, string? orderId, CancellationToken cancellationToken)
+    public async Task<Transaction?> FindTransactionForUpdateAsync(
+        Guid? transactionId, string? orderId, CancellationToken cancellationToken)
     {
+        EnsureWriteTransaction();
+
         if (transactionId is { } id)
         {
-            var byId = await Transactions
-                .FromSqlInterpolated($"SELECT * FROM transactions WHERE id = {id} FOR UPDATE")
-                .FirstOrDefaultAsync(cancellationToken);
-
-            if (byId != null)
-            {
-                return byId;
-            }
+            var transaction = await LockPaymentAsync(Transactions.Where(t => t.Id == id), cancellationToken);
+            if (transaction is not null) return transaction;
         }
 
-        if (!string.IsNullOrEmpty(orderId))
-        {
-            return await Transactions
-                .FromSqlInterpolated($"SELECT * FROM transactions WHERE order_id = {orderId} FOR UPDATE")
-                .FirstOrDefaultAsync(cancellationToken);
-        }
-
-        return null;
+        return string.IsNullOrEmpty(orderId)
+            ? null
+            : await LockPaymentAsync(Transactions.Where(t => t.OrderId == orderId), cancellationToken);
     }
 
-    /// <summary>
-    /// SELECT ... FOR UPDATE on the customer's StoredCards rows (PostgreSQL). A second request for
-    /// the same customer waits here until the first one commits, then reads the committed state.
-    /// </summary>
-    public async Task LockStoredCardsForUpdateAsync(string customerRef, CancellationToken cancellationToken)
+    private static async Task<Transaction?> LockPaymentAsync(
+        IQueryable<Transaction> payment, CancellationToken cancellationToken)
     {
-        // Serialize creation too, when there are no card rows to lock yet.
-        await Database.ExecuteSqlInterpolatedAsync(
-            $"SELECT pg_advisory_xact_lock(hashtextextended({customerRef}, 0))", cancellationToken);
-        await Database.ExecuteSqlInterpolatedAsync(
-            $@"SELECT 1 FROM ""StoredCards"" WHERE ""CustomerRef"" = {customerRef} FOR UPDATE",
-            cancellationToken);
+        // Use an UPDATE to hold the existing payment row until commit, including against writers
+        // that do not call this method. Leave the business fields and audit timestamp unchanged.
+        var affected = await payment.ExecuteUpdateAsync(
+            setters => setters.SetProperty(t => t.UpdatedAt, t => t.UpdatedAt), cancellationToken);
+
+        return affected == 0 ? null : await payment.SingleAsync(cancellationToken);
+    }
+
+    public async Task<T> ExecuteStoredCardWriteAsync<T>(
+        Func<CancellationToken, Task<T>> write, CancellationToken cancellationToken)
+    {
+        const int maxAttempts = 4;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await using var transaction = await Database.BeginTransactionAsync(
+                    IsolationLevel.Serializable, cancellationToken);
+                var result = await write(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return result;
+            }
+            catch (Exception error) when (attempt < maxAttempts && IsStoredCardWriteConflict(error))
+            {
+                // The transaction has rolled back. Read fresh rows and discard tracked changes
+                // from any SaveChanges calls that ran before the conflict.
+                foreach (var card in ChangeTracker.Entries<StoredCard>().ToList())
+                    card.State = EntityState.Detached;
+                await Task.Delay(TimeSpan.FromMilliseconds(Random.Shared.Next(10, 35) * attempt), cancellationToken);
+            }
+        }
+    }
+
+    private static bool IsStoredCardWriteConflict(Exception error) => error.GetBaseException() switch
+    {
+        DbException { SqlState: PostgresErrorCodes.SerializationFailure or PostgresErrorCodes.DeadlockDetected } => true,
+        // Simultaneous first activations may hit the default-card index before a serialization error.
+        PostgresException
+        {
+            SqlState: PostgresErrorCodes.UniqueViolation,
+            ConstraintName: StoredCardConfiguration.SingleDefaultIndexName
+        } => true,
+        _ => false
+    };
+
+    private void EnsureWriteTransaction()
+    {
+        if (Database.CurrentTransaction is null)
+            throw new InvalidOperationException("A database transaction is required to lock payment or card writes.");
     }
 
     protected override void OnModelCreating(Microsoft.EntityFrameworkCore.ModelBuilder modelBuilder)

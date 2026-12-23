@@ -63,19 +63,20 @@ public class CardSetupWebhookHandler : IWebhookEventHandler
             return new { status = "error", message = "Provider mismatch" };
         }
 
-        // Everything below changes this user's cards (activation, duplicates, default), so it runs
-        // in one transaction holding the user's card rows, after any concurrent change has committed.
-        await using var tx = await _dbContext.Database.BeginTransactionAsync(ct);
-        await _dbContext.LockStoredCardsForUpdateAsync(setup.CustomerRef, ct);
+        return await _dbContext.ExecuteStoredCardWriteAsync(
+            token => ApplySetupAsync(setup.Id, setup.CustomerRef, result, token), ct);
+    }
 
+    private async Task<object> ApplySetupAsync(Guid cardId, string customerRef, WebhookResult result, CancellationToken ct)
+    {
         // This setup's card plus the user's ACTIVE cards (possible duplicates, current default).
         var cards = await _dbContext.StoredCards
             .IgnoreQueryFilters()
-            .Where(c => c.CustomerRef == setup.CustomerRef
-                        && (c.Id == setup.Id || c.Status == StoredCardStatus.Active))
+            .Where(c => c.CustomerRef == customerRef
+                        && (c.Id == cardId || c.Status == StoredCardStatus.Active))
             .ToListAsync(ct);
 
-        var storedCard = cards.Single(c => c.Id == setup.Id);
+        var storedCard = cards.Single(c => c.Id == cardId);
 
         if (storedCard.IsActive())
         {
@@ -136,7 +137,6 @@ public class CardSetupWebhookHandler : IWebhookEventHandler
             await _dbContext.SaveChangesAsync(ct);
         }
 
-        await tx.CommitAsync(ct);
         return new { status = "success" };
     }
 }
