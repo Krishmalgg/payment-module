@@ -1,6 +1,6 @@
 namespace PaymentModule.Infrastructure.Configuration;
 
-public class PaperMakerOptions
+public class WebhookOptions
 {
     public string NotificationUrl { get; set; } = string.Empty;
     public List<string> ApiKeys { get; set; } = [];

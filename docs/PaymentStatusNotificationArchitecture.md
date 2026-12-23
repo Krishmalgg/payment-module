@@ -2,7 +2,7 @@
 
 ## Overview
 
-This document explains the architecture for notifying external systems (like PaperMaker) about payment status changes using the **Outbox Pattern** with **Hexagonal Architecture** principles.
+This document explains the architecture for notifying external applications about payment status changes using the **Outbox Pattern** with **Hexagonal Architecture** principles.
 
 ---
 

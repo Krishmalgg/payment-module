@@ -14,7 +14,7 @@ namespace PaymentModule.Infrastructure.Communication.Features.NotifyRefundStatus
 /// <summary>
 /// Delivers <see cref="RefundStatusChangedEvent"/> to the main server through the outbox, the
 /// same way payment status events go: RabbitMQ queue <see cref="PaymentQueues.RefundStatusNotification"/>
-/// (Messaging:RabbitMq:Queues:RefundStatusNotification), or HTTP POST to PaperMaker:RefundNotificationUrl.
+/// (Messaging:RabbitMq:Queues:RefundStatusNotification), or HTTP POST to Webhooks:RefundNotificationUrl.
 /// </summary>
 public class RefundStatusNotifier : IRefundStatusNotifier, IOutboxMessageHandler
 {
@@ -56,7 +56,7 @@ public class RefundStatusNotifier : IRefundStatusNotifier, IOutboxMessageHandler
 
         var destination = isRabbitMq
             ? _configuration["Messaging:RabbitMq:Queues:RefundStatusNotification"] ?? PaymentQueues.RefundStatusNotification
-            : _configuration["PaperMaker:RefundNotificationUrl"] ?? "http://localhost:5201/api/webhooks/notifications/refund";
+            : _configuration["Webhooks:RefundNotificationUrl"] ?? "http://localhost:5201/api/webhooks/notifications/refund";
 
         var idempotencyKey = Guid.NewGuid().ToString();
         var headers = new Dictionary<string, object?>

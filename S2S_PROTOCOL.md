@@ -1,6 +1,6 @@
 # S2S Security Protocol Specification
 
-To successfully communicate with the Main Server using S2S security, both the Sender (PaperMaker) and Receiver (Main Server) must implement the following specification exactly.
+To successfully communicate with the Main Server using S2S security, both the client sending the request and the server receiving it must implement the following specification exactly.
 
 ## 1. Required Headers
 

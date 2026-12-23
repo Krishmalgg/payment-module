@@ -100,10 +100,10 @@ builder.Services.AddResiliencePipeline("payment-gateway", builder =>
     builder.AddPipeline(PaymentModule.Infrastructure.Configuration.ResiliencePolicies.CreatePaymentGatewayPipeline());
 });
 
-// PaperMaker Configuration
-builder.Services.Configure<PaymentModule.Infrastructure.Configuration.PaperMakerOptions>(options =>
+// Webhook configuration
+builder.Services.Configure<PaymentModule.Infrastructure.Configuration.WebhookOptions>(options =>
 {
-    builder.Configuration.GetSection("PaperMaker").Bind(options);
+    builder.Configuration.GetSection("Webhooks").Bind(options);
 
     // Override with .env if keys exist (supports NEW + OLD key rotation)
     var (envKeys, envSecrets) = LoadS2SKeysFromEnv();
@@ -205,12 +205,12 @@ var communicationMode = builder.Configuration["PaymentServer:CommunicationMode"]
 
 if (builder.Environment.IsProduction() && string.Equals(communicationMode, "Http", StringComparison.OrdinalIgnoreCase))
 {
-    foreach (var setting in new[] { "PaperMaker:NotificationUrl", "PaperMaker:RefundNotificationUrl", "PaperMaker:SuspiciousActivityUrl" })
+    foreach (var setting in new[] { "Webhooks:NotificationUrl", "Webhooks:RefundNotificationUrl", "Webhooks:SuspiciousActivityUrl" })
     {
         if (!Uri.TryCreate(builder.Configuration[setting], UriKind.Absolute, out var destination)
-            || !PaymentModule.Infrastructure.Configuration.PaperMakerOptions.IsWebhookDestinationAllowed(destination))
+            || !PaymentModule.Infrastructure.Configuration.WebhookOptions.IsWebhookDestinationAllowed(destination))
         {
-            throw new InvalidOperationException($"Set {setting} to a valid PaperMaker HTTPS webhook URL when HTTP messaging is enabled.");
+            throw new InvalidOperationException($"Set {setting} to a valid HTTPS webhook URL when HTTP messaging is enabled.");
         }
     }
 }

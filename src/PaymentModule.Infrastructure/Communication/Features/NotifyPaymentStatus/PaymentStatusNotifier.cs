@@ -104,7 +104,7 @@ public class PaymentStatusNotifier : IPaymentStatusNotifier, IOutboxMessageHandl
         string destination = isRabbitMq
             ? _configuration["Messaging:RabbitMq:Queues:PaymentStatusNotification"]
                 ?? "main.notifications.status.requests"
-            : _configuration["PaperMaker:NotificationUrl"]
+            : _configuration["Webhooks:NotificationUrl"]
                 ?? "http://localhost:5201/api/webhooks/notifications/status";
 
         try
@@ -118,7 +118,7 @@ public class PaymentStatusNotifier : IPaymentStatusNotifier, IOutboxMessageHandl
                 destination = isRabbitMq
                     ? _configuration["Messaging:RabbitMq:Queues:SuspiciousActivityNotification"]
                         ?? "main.notifications.suspicious.requests"
-                    : _configuration["PaperMaker:SuspiciousActivityUrl"]
+                    : _configuration["Webhooks:SuspiciousActivityUrl"]
                         ?? "http://localhost:5201/api/webhooks/notifications/suspicious";
 
                 _logger.LogWarning(

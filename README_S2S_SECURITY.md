@@ -44,7 +44,7 @@ The `S2SSecurityMiddleware` validates every request to `/api/v1/payments/intents
 
 ---
 
-## 📤 Sender Side (PaperMaker Server)
+## 📤 Sender Side (Client Application)
 
 ### Required Headers
 
@@ -133,7 +133,7 @@ Restart the Payment Server.
 
 ### Step 2: Update Sender
 
-Update PaperMaker's configuration to use the new key/secret.
+Update the sending application's configuration to use the new key/secret.
 
 ✅ **Result**: Sender now uses new credentials. Receiver accepts them.
 

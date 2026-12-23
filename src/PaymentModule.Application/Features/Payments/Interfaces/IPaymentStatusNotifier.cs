@@ -9,7 +9,7 @@ namespace PaymentModule.Application.Features.Payments.Interfaces;
 public interface IPaymentStatusNotifier
 {
     /// <summary>
-    /// Notifies external systems (e.g., PaperMaker) about a payment status change.
+    /// Notifies external applications about a payment status change.
     /// This method adds the notification to the Outbox for reliable delivery.
     /// </summary>
     /// <param name="payload">The payment status data to send</param>

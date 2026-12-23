@@ -21,9 +21,9 @@ public class HttpProducer(
         IDictionary<string, object?>? headers = null)
     {
         if (!Uri.TryCreate(endpointOrQueue, UriKind.Absolute, out var destination)
-            || !PaperMakerOptions.IsWebhookDestinationAllowed(destination, allowLoopbackHttp: !environment.IsProduction()))
+            || !WebhookOptions.IsWebhookDestinationAllowed(destination, allowLoopbackHttp: !environment.IsProduction()))
         {
-            const string error = "The PaperMaker webhook destination requires a valid HTTPS URL.";
+            const string error = "The webhook destination requires a valid HTTPS URL.";
             logger.LogWarning("HTTP S2S request skipped. {Reason}", error);
             return ProducerResult.Fail(error);
         }

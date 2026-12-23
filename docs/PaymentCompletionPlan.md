@@ -129,7 +129,7 @@ Tasks:
 - [ ] Replace the `success` and `cancel` stubs. They should show the real status of the transaction, not echo the input.
 - [ ] Check whether the transaction status change and the outbox row are saved in one database transaction. If they are saved separately, a crash between the two loses the notification. Fix it if so.
 - [ ] Add alerts for: outbox messages in the DLQ, main-server queue with 0 consumers, reconciliation `queryFailed` above 0, and outbox errors.
-- [ ] Remove dead code and unused config (for example the `PaperMaker` notify URLs when RabbitMQ is the only mode).
+- [ ] Remove dead code and unused config (for example the URLs under the `Webhooks` section when RabbitMQ is the only mode).
 - [ ] Write a short runbook: how to restart ngrok or replace its domain, how to check the queue, how to replay DLQ messages.
 - [ ] Optional, if approved: PayPal adapter (`PayPalAdapter : IPaymentGateway`). The design is in the earlier discussion: checkout as Redirect, capture on return, webhook signature verification, refund by capture ID.
 

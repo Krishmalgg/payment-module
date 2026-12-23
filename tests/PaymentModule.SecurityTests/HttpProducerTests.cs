@@ -24,7 +24,7 @@ public class HttpProducerTests
         using var client = new HttpClient(handler);
         var logger = new CapturingLogger();
         var producer = new HttpProducer(client, new SigningHeaders(), new Host(Environments.Production), logger);
-        var destination = "https://papermaker.example" + path;
+        var destination = "https://webhook-receiver.example" + path;
 
         var result = await producer.SendAsync(destination, Payload, CancellationToken.None);
 
@@ -44,7 +44,7 @@ public class HttpProducerTests
         var logger = new CapturingLogger();
         var producer = new HttpProducer(client, new SigningHeaders(), new Host(Environments.Production), logger);
 
-        var result = await producer.SendAsync("https://papermaker.example/status", Payload, CancellationToken.None);
+        var result = await producer.SendAsync("https://webhook-receiver.example/status", Payload, CancellationToken.None);
 
         Assert.False(result.Success);
         Assert.Equal("Webhook returned HTTP 422.", result.ErrorMessage);
@@ -53,7 +53,7 @@ public class HttpProducerTests
 
     [Theory]
     [InlineData("Production", "http://localhost:5201/status", false)]
-    [InlineData("Development", "http://papermaker.example/status", false)]
+    [InlineData("Development", "http://webhook-receiver.example/status", false)]
     [InlineData("Development", "http://localhost:5201/status", true)]
     [InlineData("Production", "invalid-destination", false)]
     public async Task Enforces_https_except_for_local_development(string environment, string destination, bool accepted)

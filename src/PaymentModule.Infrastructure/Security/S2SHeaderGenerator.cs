@@ -14,10 +14,10 @@ public interface IS2SHeaderGenerator
 
 public class S2SHeaderGenerator : IS2SHeaderGenerator
 {
-    private readonly PaperMakerOptions _options;
+    private readonly WebhookOptions _options;
     private readonly ILogger<S2SHeaderGenerator> _logger;
 
-    public S2SHeaderGenerator(IOptions<PaperMakerOptions> options, ILogger<S2SHeaderGenerator> logger)
+    public S2SHeaderGenerator(IOptions<WebhookOptions> options, ILogger<S2SHeaderGenerator> logger)
     {
         _options = options.Value;
         _logger = logger;
