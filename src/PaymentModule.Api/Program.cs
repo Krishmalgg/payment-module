@@ -201,7 +201,7 @@ builder.Services.AddHostedService<ReconciliationBackgroundService>();
 
 var communicationMode = builder.Configuration["PaymentServer:CommunicationMode"]
     ?? builder.Configuration["Messaging:Provider"]
-    ?? "RabbitMq";
+    ?? "Http";
 
 if (builder.Environment.IsProduction() && string.Equals(communicationMode, "Http", StringComparison.OrdinalIgnoreCase))
 {

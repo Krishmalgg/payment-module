@@ -61,7 +61,7 @@ public class RefundStatusNotifier : IRefundStatusNotifier, IOutboxMessageHandler
         var idempotencyKey = Guid.NewGuid().ToString();
         var headers = new Dictionary<string, object?>
         {
-            [S2SHeaders.IdempotencyKey] = idempotencyKey,
+            ["x-idempotency-key"] = idempotencyKey,
             [S2SHeaders.Timestamp] = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString()
         };
 

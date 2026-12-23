@@ -1,6 +1,8 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
+using PaymentMessaging.Security;
+using System.Security.Cryptography;
 
 namespace PaymentModule.Infrastructure.Communication.Core.Connection;
 
@@ -20,6 +22,11 @@ public class RabbitMqConnection : IDisposable
     {
         _configuration = configuration;
         _logger = logger;
+        const string section = "Messaging:RabbitMq:";
+        var sendKey = RabbitMqMessageAuthentication.ReadKey(configuration[section + "PaymentToMainKey"], section + "PaymentToMainKey");
+        var receiveKey = RabbitMqMessageAuthentication.ReadKey(configuration[section + "MainToPaymentKey"], section + "MainToPaymentKey");
+        if (CryptographicOperations.FixedTimeEquals(sendKey, receiveKey))
+            throw new InvalidOperationException("Configure a different RabbitMQ signing key for each direction.");
     }
 
     public async Task<IConnection> GetConnectionAsync(CancellationToken ct = default)
@@ -39,14 +46,16 @@ public class RabbitMqConnection : IDisposable
 
             _logger.LogInformation("Creating new RabbitMQ connection...");
 
-            // In v7.0 we configure the factory and await CreateConnectionAsync
+            const string section = "Messaging:RabbitMq:";
+            var host = _configuration[section + "Host"] ?? "localhost";
             var factory = new ConnectionFactory
             {
-                HostName = _configuration["Messaging:RabbitMq:Host"] ?? "localhost",
-                UserName = _configuration["Messaging:RabbitMq:Username"] ?? "guest",
-                Password = _configuration["Messaging:RabbitMq:Password"] ?? "guest",
-                Port = int.TryParse(_configuration["Messaging:RabbitMq:Port"], out var p) ? p : 5672,
-
+                HostName = host,
+                UserName = _configuration[section + "Username"] ?? "guest",
+                Password = _configuration[section + "Password"] ?? "guest",
+                Port = int.TryParse(_configuration[section + "Port"], out var port) ? port : 5671,
+                VirtualHost = _configuration[section + "VirtualHost"] ?? "/",
+                Ssl = new SslOption { Enabled = true, ServerName = host }
             };
 
             _connection = await factory.CreateConnectionAsync(ct);

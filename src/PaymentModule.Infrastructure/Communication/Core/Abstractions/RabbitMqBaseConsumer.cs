@@ -9,6 +9,8 @@ using PaymentModule.Domain.Entities;
 using PaymentModule.Application.Common.Interfaces;
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.Extensions.Configuration;
+using PaymentMessaging.Security;
 
 namespace PaymentModule.Infrastructure.Communication.Core.Abstractions;
 
@@ -27,10 +29,7 @@ namespace PaymentModule.Infrastructure.Communication.Core.Abstractions;
 ///   Attempt 4 — routed to .retry.15s, then returned by broker to main queue
 ///   After attempt 4 → store in FailedMessages and publish to .dlq.
 ///
-/// SECURITY:
-///   • Timestamp validation — rejects messages older than 5 s (replay prevention).
-///     NOTE: If the Main Server does not set AmqpTimestamp, override SkipTimestampValidation = true
-///           in the concrete consumer to disable this check for that queue.
+/// Authenticates signed deliveries before processing or checking idempotency.
 /// </summary>
 public abstract class RabbitMqBaseConsumer : BackgroundService
 {
@@ -45,8 +44,7 @@ public abstract class RabbitMqBaseConsumer : BackgroundService
 
     protected abstract string QueueName { get; }
 
-    /// <summary>Override and return true to skip AMQP timestamp validation for this queue.</summary>
-    protected virtual bool SkipTimestampValidation => false;
+    private readonly byte[] _verificationKey;
 
     protected RabbitMqBaseConsumer(
         RabbitMqConnection connection,
@@ -54,6 +52,9 @@ public abstract class RabbitMqBaseConsumer : BackgroundService
         IServiceProvider serviceProvider)
     {
         _connection = connection;
+        const string key = "Messaging:RabbitMq:MainToPaymentKey";
+        _verificationKey = RabbitMqMessageAuthentication.ReadKey(
+            serviceProvider.GetRequiredService<IConfiguration>()[key], key);
         _logger = logger;
         _serviceProvider = serviceProvider;
     }
@@ -120,27 +121,12 @@ public abstract class RabbitMqBaseConsumer : BackgroundService
 
     private async Task OnMessageReceivedAsync(object sender, BasicDeliverEventArgs @event)
     {
-        // Timestamp check — extract unix time from AMQP properties, validate via shared service
-        if (!SkipTimestampValidation)
+        if (!RabbitMqMessageAuthentication.Verify(_verificationKey, QueueName,
+            @event.BasicProperties, @event.Body.Span, DateTimeOffset.UtcNow))
         {
-            var unixTime = @event.BasicProperties.Timestamp.UnixTime;
-            if (unixTime <= 0)
-            {
-                _logger.LogWarning("[{Consumer}] Missing AMQP timestamp — discarding message on '{Queue}'.",
-                    GetType().Name, QueueName);
-                await _channel!.BasicNackAsync(@event.DeliveryTag, false, requeue: false);
-                return;
-            }
-
-            using var tsScope = _serviceProvider.CreateScope();
-            var tsValidator = tsScope.ServiceProvider.GetRequiredService<IRequestValidatorService>();
-            if (!tsValidator.ValidateTimestamp(unixTime))
-            {
-                _logger.LogWarning("[{Consumer}] Stale AMQP timestamp — discarding message on '{Queue}'.",
-                    GetType().Name, QueueName);
-                await _channel!.BasicNackAsync(@event.DeliveryTag, false, requeue: false);
-                return;
-            }
+            _logger.LogWarning("Rejected unauthenticated RabbitMQ request on {Queue}.", QueueName);
+            await _channel!.BasicNackAsync(@event.DeliveryTag, false, requeue: false);
+            return;
         }
 
         // Acquire a concurrency slot (blocks only if all 10 workers are busy)
@@ -177,7 +163,7 @@ public abstract class RabbitMqBaseConsumer : BackgroundService
         ulong deliveryTag)
     {
         // ── Idempotency check — skip processing if already handled ────────────
-        var idempotencyKey = ExtractIdempotencyKey(props.Headers);
+        var idempotencyKey = $"rabbitmq:{props.MessageId}";
         var requestHash    = ComputeHash(message);
 
         if (!string.IsNullOrEmpty(idempotencyKey))
@@ -386,18 +372,6 @@ public abstract class RabbitMqBaseConsumer : BackgroundService
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
-
-    private static string? ExtractIdempotencyKey(IDictionary<string, object?>? headers)
-    {
-        if (headers == null) return null;
-        if (!headers.TryGetValue("Idempotency-Key", out var value)) return null;
-        return value switch
-        {
-            byte[] bytes => Encoding.UTF8.GetString(bytes),
-            string s     => s,
-            _            => value?.ToString()
-        };
-    }
 
     private static string ComputeHash(string input)
     {

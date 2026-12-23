@@ -1,6 +1,8 @@
 using System.Text;
 using RabbitMQ.Client;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Configuration;
+using PaymentMessaging.Security;
 using PaymentModule.Infrastructure.Communication.Core.Connection;
 using PaymentModule.Infrastructure.Communication.Core.Abstractions;
 
@@ -16,10 +18,14 @@ public class RabbitMqProducer : IMessageProducer
     private readonly RabbitMqChannelPool _channelPool;
     private readonly ILogger<RabbitMqProducer> _logger;
 
-    public RabbitMqProducer(RabbitMqChannelPool channelPool, ILogger<RabbitMqProducer> logger)
+    private readonly byte[] _signingKey;
+
+    public RabbitMqProducer(RabbitMqChannelPool channelPool, ILogger<RabbitMqProducer> logger, IConfiguration configuration)
     {
         _channelPool = channelPool;
         _logger = logger;
+        const string key = "Messaging:RabbitMq:PaymentToMainKey";
+        _signingKey = RabbitMqMessageAuthentication.ReadKey(configuration[key], key);
     }
 
     public async Task<ProducerResult> SendAsync(
@@ -36,19 +42,14 @@ public class RabbitMqProducer : IMessageProducer
             await _channelPool.EnsureQueueDeclaredAsync(channel, queue, ct);
 
             var body = Encoding.UTF8.GetBytes(payload);
-            var timestamp = ExtractTimestamp(headers);
             var properties = new BasicProperties
             {
-                Persistent = true, // Message survives broker restart
-                Timestamp = new AmqpTimestamp(timestamp)
+                Persistent = true,
+                ContentType = "application/json",
+                CorrelationId = correlationId,
+                Headers = SanitizeHeaders(headers)
             };
-
-            if (!string.IsNullOrEmpty(correlationId))
-                properties.CorrelationId = correlationId;
-
-            var sanitizedHeaders = SanitizeHeaders(headers);
-            if (sanitizedHeaders.Count > 0)
-                properties.Headers = sanitizedHeaders;
+            RabbitMqMessageAuthentication.Sign(_signingKey, queue, properties, body, DateTimeOffset.UtcNow);
 
             _logger.LogInformation("Publishing to RabbitMQ Queue: {Queue}", queue);
 
@@ -73,18 +74,6 @@ public class RabbitMqProducer : IMessageProducer
             // Always return the channel — ReturnAsync handles broken channels gracefully
             await _channelPool.ReturnAsync(channel);
         }
-    }
-
-    private static long ExtractTimestamp(IDictionary<string, object?>? headers)
-    {
-        if (headers is not null
-            && headers.TryGetValue("x-timestamp", out var timestampValue)
-            && long.TryParse(timestampValue?.ToString(), out var parsedTimestamp))
-        {
-            return parsedTimestamp;
-        }
-
-        return DateTimeOffset.UtcNow.ToUnixTimeSeconds();
     }
 
     private static Dictionary<string, object?> SanitizeHeaders(IDictionary<string, object?>? headers)
