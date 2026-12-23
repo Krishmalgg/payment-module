@@ -179,7 +179,9 @@ builder.Services.AddScoped<PaymentModule.Infrastructure.Communication.Core.Outbo
 
 // Producers (Registered as concrete types or via Factory later)
 builder.Services.AddSingleton<PaymentModule.Infrastructure.Communication.Core.Producers.RabbitMqProducer>();
-builder.Services.AddTransient<PaymentModule.Infrastructure.Communication.Core.Producers.HttpProducer>();
+builder.Services.AddHttpClient<PaymentModule.Infrastructure.Communication.Core.Producers.HttpProducer>()
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+    .RedactLoggedHeaders(_ => true);
 builder.Services.AddSingleton<PaymentModule.Infrastructure.Communication.Core.Factory.ProducerFactory>();
 
 // Reconciliation — asks providers what happened to payments whose notification never
@@ -197,7 +199,21 @@ builder.Services.AddSingleton<PaymentModule.Application.Features.Payments.Querie
 builder.Services.AddHostedService<OutboxBackgroundService>();
 builder.Services.AddHostedService<ReconciliationBackgroundService>();
 
-var communicationMode = builder.Configuration["PaymentServer:CommunicationMode"] ?? "RabbitMq";
+var communicationMode = builder.Configuration["PaymentServer:CommunicationMode"]
+    ?? builder.Configuration["Messaging:Provider"]
+    ?? "RabbitMq";
+
+if (builder.Environment.IsProduction() && string.Equals(communicationMode, "Http", StringComparison.OrdinalIgnoreCase))
+{
+    foreach (var setting in new[] { "PaperMaker:NotificationUrl", "PaperMaker:RefundNotificationUrl", "PaperMaker:SuspiciousActivityUrl" })
+    {
+        if (!Uri.TryCreate(builder.Configuration[setting], UriKind.Absolute, out var destination)
+            || !PaymentModule.Infrastructure.Configuration.PaperMakerOptions.IsWebhookDestinationAllowed(destination))
+        {
+            throw new InvalidOperationException($"Set {setting} to a valid PaperMaker HTTPS webhook URL when HTTP messaging is enabled.");
+        }
+    }
+}
 if (string.Equals(communicationMode, "RabbitMq", StringComparison.OrdinalIgnoreCase))
 {
     builder.Services.AddHostedService<PaymentModule.Infrastructure.Communication.Features.GetStoredCards.GetStoredCardsConsumer>();

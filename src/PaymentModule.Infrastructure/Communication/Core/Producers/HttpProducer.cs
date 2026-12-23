@@ -1,40 +1,18 @@
 using System.Text;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using PaymentModule.Infrastructure.Communication.Core.Abstractions;
+using PaymentModule.Infrastructure.Configuration;
 using PaymentModule.Infrastructure.Security;
-using Microsoft.Extensions.Configuration;
 
 namespace PaymentModule.Infrastructure.Communication.Core.Producers;
 
-/// <summary>
-/// Generic Producer for sending HTTP requests with S2S Security Headers.
-/// </summary>
-public class HttpProducer : IMessageProducer
+public class HttpProducer(
+    HttpClient httpClient,
+    IS2SHeaderGenerator headerGenerator,
+    IHostEnvironment environment,
+    ILogger<HttpProducer> logger) : IMessageProducer
 {
-    private readonly HttpClient _httpClient;
-    private readonly IS2SHeaderGenerator _headerGenerator;
-    private readonly ILogger<HttpProducer> _logger;
-    private readonly string _targetUrl;
-
-    public HttpProducer(
-        HttpClient httpClient, 
-        IS2SHeaderGenerator headerGenerator,
-        IConfiguration config, // Or specific Options pattern
-        ILogger<HttpProducer> logger)
-    {
-        _httpClient = httpClient;
-        _headerGenerator = headerGenerator;
-        _logger = logger;
-        
-        // In a real generic producer, the URL might come from the message metadata or a factory.
-        // For this specific implementation, we'll read from config or assume it's passed in 'queue' arg?
-        // Let's assume the 'queue' argument in SendAsync contains the Target URL for HTTP strategy.
-        // OR we read a default from config. 
-        // Let's rely on config for the main notification URL for now.
-        _targetUrl = config["PaperMaker:NotificationUrl"] ?? "http://localhost:5201/api/webhooks/notifications/status";
-    }
-
     public async Task<ProducerResult> SendAsync(
         string endpointOrQueue,
         string payload,
@@ -42,71 +20,50 @@ public class HttpProducer : IMessageProducer
         string? correlationId = null,
         IDictionary<string, object?>? headers = null)
     {
+        if (!Uri.TryCreate(endpointOrQueue, UriKind.Absolute, out var destination)
+            || !PaperMakerOptions.IsWebhookDestinationAllowed(destination, allowLoopbackHttp: !environment.IsProduction()))
+        {
+            const string error = "The PaperMaker webhook destination requires a valid HTTPS URL.";
+            logger.LogWarning("HTTP S2S request skipped. {Reason}", error);
+            return ProducerResult.Fail(error);
+        }
+
         try
         {
-            // If 'endpointOrQueue' is a valid URL, use it. Otherwise use default from config.
-            var url = Uri.IsWellFormedUriString(endpointOrQueue, UriKind.Absolute) 
-                ? endpointOrQueue 
-                : _targetUrl;
-
-            Console.WriteLine($"\n[HttpProducer] --- NEW S2S REQUEST ---");
-            Console.WriteLine($"[HttpProducer] Target: {url}");
-            Console.WriteLine($"[HttpProducer] Payload: {payload}");
-
-            var providedTimestamp = headers is not null && headers.TryGetValue("x-timestamp", out var tsValue)
-                ? tsValue?.ToString()
+            var timestamp = headers is not null && headers.TryGetValue("x-timestamp", out var timestampValue)
+                ? timestampValue?.ToString()
                 : null;
-            var providedIdempotencyKey = headers is not null && headers.TryGetValue("x-idempotency-key", out var ikValue)
-                ? ikValue?.ToString()
+            var idempotencyKey = headers is not null && headers.TryGetValue("x-idempotency-key", out var keyValue)
+                ? keyValue?.ToString()
                 : null;
 
-            // 1. Generate Headers
-            var generatedHeaders = _headerGenerator.GenerateHeaders(
-                "POST",
-                url,
-                payload,
-                providedTimestamp,
-                providedIdempotencyKey);
-
+            var signedHeaders = headerGenerator.GenerateHeaders(
+                "POST", destination.AbsoluteUri, payload, timestamp, idempotencyKey);
             if (!string.IsNullOrWhiteSpace(correlationId))
-                generatedHeaders["X-Correlation-ID"] = correlationId;
-            
-            Console.WriteLine("[HttpProducer] Outgoing Headers:");
-            foreach (var h in generatedHeaders)
-            {
-                Console.WriteLine($"  {h.Key}: {h.Value}");
-            }
+                signedHeaders["X-Correlation-ID"] = correlationId;
 
-            // 2. Prepare Request
-            var request = new HttpRequestMessage(HttpMethod.Post, url);
-            request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
-
-            foreach (var header in generatedHeaders)
+            using var request = new HttpRequestMessage(HttpMethod.Post, destination)
             {
+                Content = new StringContent(payload, Encoding.UTF8, "application/json")
+            };
+            foreach (var header in signedHeaders)
                 request.Headers.TryAddWithoutValidation(header.Key, header.Value);
-            }
 
-            // 3. Send
-            var response = await _httpClient.SendAsync(request, ct);
-
-            // 4. Validate
+            using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
             if (response.IsSuccessStatusCode)
             {
-                _logger.LogInformation("HTTP S2S Request Success: {StatusCode}", response.StatusCode);
+                logger.LogInformation("HTTP S2S request succeeded with status {StatusCode}.", (int)response.StatusCode);
                 return ProducerResult.Ok();
             }
-            else
-            {
-                var responseBody = await response.Content.ReadAsStringAsync(ct);
-                var errorMsg = $"HTTP {response.StatusCode}: {responseBody}";
-                _logger.LogWarning("HTTP S2S Request Failed. {Error}", errorMsg);
-                return ProducerResult.Fail(errorMsg);
-            }
+
+            logger.LogWarning("HTTP S2S request failed with status {StatusCode}.", (int)response.StatusCode);
+            return ProducerResult.Fail($"Webhook returned HTTP {(int)response.StatusCode}.");
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            _logger.LogError(ex, "HTTP S2S Request Exception");
-            return ProducerResult.Fail(ex.Message);
+            var errorType = ex.GetType().Name;
+            logger.LogError("HTTP S2S request failed with {ErrorType}.", errorType);
+            return ProducerResult.Fail($"Webhook request failed ({errorType}).");
         }
     }
 }

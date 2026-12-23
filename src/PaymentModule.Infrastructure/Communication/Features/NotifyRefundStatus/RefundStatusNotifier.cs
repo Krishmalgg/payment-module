@@ -50,7 +50,7 @@ public class RefundStatusNotifier : IRefundStatusNotifier, IOutboxMessageHandler
         var producer = _producerFactory.GetProducer();
 
         var isRabbitMq = string.Equals(
-            _configuration["PaymentServer:CommunicationMode"] ?? _configuration["Messaging:Provider"],
+            _configuration["PaymentServer:CommunicationMode"] ?? _configuration["Messaging:Provider"] ?? "RabbitMq",
             "RabbitMq",
             StringComparison.OrdinalIgnoreCase);
 

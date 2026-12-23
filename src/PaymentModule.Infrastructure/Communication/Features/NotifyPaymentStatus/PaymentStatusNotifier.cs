@@ -97,7 +97,7 @@ public class PaymentStatusNotifier : IPaymentStatusNotifier, IOutboxMessageHandl
         PaymentStatusChangedEvent? message = null;
 
         var isRabbitMq = string.Equals(
-            _configuration["PaymentServer:CommunicationMode"] ?? _configuration["Messaging:Provider"],
+            _configuration["PaymentServer:CommunicationMode"] ?? _configuration["Messaging:Provider"] ?? "RabbitMq",
             "RabbitMq",
             StringComparison.OrdinalIgnoreCase);
 
