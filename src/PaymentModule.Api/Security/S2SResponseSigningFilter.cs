@@ -53,9 +53,8 @@ public class S2SResponseSigningFilter : IAsyncResultFilter
         var request  = context.HttpContext.Request;
         var response = context.HttpContext.Response;
 
-        // Only S2S endpoints are signed. A signed response carries x-api-key, so signing the
-        // public pages (success/cancel) or the provider webhooks would hand the key to anyone.
-        if (!S2SSecuredPaths.IsSecured(request.Path))
+        // A signed response carries the main server's API key.
+        if (!S2SEndpoints.RequiresS2S(context.HttpContext))
         {
             await next();
             return;

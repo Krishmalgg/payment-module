@@ -1,5 +1,6 @@
 using MediatR;
 using Microsoft.AspNetCore.Mvc;
+using PaymentModule.Api.Security;
 using PaymentModule.Application.Features.Payments.Commands.ProcessWebhook;
 using PaymentModule.Domain.Enums;
 
@@ -37,16 +38,19 @@ public class WebhooksController : ControllerBase
     /// so a provider may post payments, card setups and refunds all to this one URL.
     /// </summary>
     [HttpPost("{provider}")]
+    [ProviderWebhook]
     public Task<IActionResult> Notification(string provider, CancellationToken ct) =>
         DispatchAsync(provider, expected: null, ct);
 
     /// <summary>Card tokenisation notification. e.g. POST /api/v1/webhooks/payhere/add-card</summary>
     [HttpPost("{provider}/add-card")]
+    [ProviderWebhook]
     public Task<IActionResult> CardSetupNotification(string provider, CancellationToken ct) =>
         DispatchAsync(provider, expected: WebhookEventType.CardSetup, ct);
 
     /// <summary>Notification for a charge against a stored card.</summary>
     [HttpPost("{provider}/instant-payment")]
+    [ProviderWebhook]
     public Task<IActionResult> InstantPaymentNotification(string provider, CancellationToken ct) =>
         DispatchAsync(provider, expected: WebhookEventType.Payment, ct);
 

@@ -350,6 +350,7 @@ public sealed class S2SSigningEndToEndTests : IClassFixture<S2SSigningEndToEndTe
             }).AddMvc();
 
             _app = builder.Build();
+            _app.UseRouting();
             _app.UseMiddleware<RequestHeaderLoggingMiddleware>();
             _app.UseMiddleware<RequestBodyLoggingMiddleware>();
             _app.UseMiddleware<NewS2SSecurityMiddleware>();

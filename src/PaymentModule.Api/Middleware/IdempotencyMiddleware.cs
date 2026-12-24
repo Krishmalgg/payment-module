@@ -27,7 +27,7 @@ public class IdempotencyMiddleware
     public async Task InvokeAsync(HttpContext context, IRequestValidatorService validator,
         IConfiguration configuration, SecurityHeadersHandler securityHeaders)
     {
-        if (!S2SSecuredPaths.IsSecured(context.Request.Path) || !ShouldProcessRequest(context.Request))
+        if (!S2SEndpoints.RequiresS2S(context) || !ShouldProcessRequest(context.Request))
         {
             await _next(context);
             return;

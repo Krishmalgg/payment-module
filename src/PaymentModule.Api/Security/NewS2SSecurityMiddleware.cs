@@ -3,11 +3,7 @@ using System.Text;
 namespace PaymentModule.Api.Security;
 
 /// <summary>
-/// NEW S2S request-validation middleware.
-/// Activated when Security:IsNewS2sValidation = true.
-/// Delegates all validation rules (API key, timestamp, nonce, HMAC) to SecurityHeaderValidator,
-/// keeping this class focused on HTTP concerns only: path guard, body buffering, response on failure.
-/// The existing S2SSecurityMiddleware is NOT registered in that case.
+/// Validates requests to S2S controller actions using SecurityHeaderValidator.
 ///
 /// Logging: never logs header values, the body or the signature — they carry the API key and
 /// customer data. Method, path and the rejection reason are enough to diagnose a failure.
@@ -30,8 +26,7 @@ public class NewS2SSecurityMiddleware
 
     public async Task InvokeAsync(HttpContext context)
     {
-        // Webhooks (signed by the providers) and public pages are not S2S endpoints.
-        if (!S2SSecuredPaths.IsSecured(context.Request.Path))
+        if (!S2SEndpoints.RequiresS2S(context))
         {
             await _next(context);
             return;

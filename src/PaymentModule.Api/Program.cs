@@ -260,8 +260,7 @@ builder.Services.AddApiVersioning(options =>
 });
 
 // Controllers and OpenAPI
-// When IsNewS2sValidation = true the global filter signs every action response automatically;
-// no changes to individual controllers are required.
+// When enabled, the global filter signs S2S action responses.
 builder.Services.AddScoped<PaymentModule.Api.Middleware.BadRequestExceptionFilter>();
 builder.Services.AddControllers(options =>
 {
@@ -304,6 +303,9 @@ app.UseHttpsRedirection();
 
 // Serilog Request Logging
 app.UseSerilogRequestLogging();
+
+// S2S middleware reads the controller action selected by routing.
+app.UseRouting();
 
 // CORS
 app.UseCors("AllowedOrigins");

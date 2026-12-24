@@ -40,8 +40,7 @@ public class SecurityHeadersHandler
 
     /// <summary>
     /// Signs the payload and adds all security headers to a response.
-    /// Only call this for S2SSecuredPaths: the response carries x-api-key (the SDK checks it),
-    /// which must never go out on a public response.
+    /// Call only for authenticated S2S requests because the response carries the API key.
     /// Returns the nonce, timestamp, and signature for logging/debugging.
     /// </summary>
     public (string Nonce, string Timestamp, string Signature) AddResponseHeaders(

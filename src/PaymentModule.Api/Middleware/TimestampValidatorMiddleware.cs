@@ -1,12 +1,11 @@
 using Microsoft.Extensions.Logging;
+using PaymentModule.Api.Security;
 using PaymentModule.Application.Common.Interfaces;
 
 namespace PaymentModule.Api.Middleware;
 
 /// <summary>
-/// Runs BEFORE S2S/HMAC middleware.
-/// Rejects stale requests instantly (nanoseconds) without touching crypto.
-/// Only applies to state-changing methods: POST, PUT, PATCH.
+/// Rejects stale S2S POST, PUT, and PATCH requests before signature validation.
 /// </summary>
 public class TimestampValidatorMiddleware
 {
@@ -23,9 +22,8 @@ public class TimestampValidatorMiddleware
 
     public async Task InvokeAsync(HttpContext context, IRequestValidatorService validator)
     {
-        if (context.Request.Path.StartsWithSegments("/api/v1/webhooks"))
+        if (!S2SEndpoints.RequiresS2S(context))
         {
-            _logger.LogInformation("[TimestampValidator] Skipping webhook path {Path}", context.Request.Path);
             await _next(context);
             return;
         }
