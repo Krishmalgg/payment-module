@@ -93,17 +93,18 @@ public class CardSetupWebhookHandler : IWebhookEventHandler
             return new { status = "success", message = "Card no longer saved" };
         }
 
-        if (result.Status == PaymentStatus.Completed && result.Card?.Token is { Length: > 0 })
+        if (result.Status == PaymentStatus.Completed && result.Card is { } details &&
+            !string.IsNullOrWhiteSpace(details.Token))
         {
             _logger.LogInformation("Card registered for Order {OrderId}. Card {CardId}, Masked: {Masked}",
-                result.OrderId, storedCard.Id, CardNumberMasking.Mask(result.Card.MaskedNumber));
+                result.OrderId, storedCard.Id, CardNumberMasking.Mask(details.MaskedNumber));
 
             storedCard.Activate(
-                result.Card.Token,
-                result.Card.HolderName ?? string.Empty,
-                result.Card.MaskedNumber ?? string.Empty,
-                result.Card.Expiry ?? string.Empty,
-                result.Card.Brand ?? string.Empty);
+                details.Token,
+                details.HolderName ?? string.Empty,
+                details.MaskedNumber ?? string.Empty,
+                details.Expiry ?? string.Empty,
+                details.Brand ?? string.Empty);
 
             // The card number is typed on the provider's page, so a repeat of an already saved
             // card can only be spotted now. The new card (fresh token) wins; older copies retire.
@@ -129,12 +130,20 @@ public class CardSetupWebhookHandler : IWebhookEventHandler
                 await _dbContext.SaveChangesAsync(ct);
             }
         }
-        else
+        else if (result.Status is PaymentStatus.Failed or PaymentStatus.Cancelled)
         {
             _logger.LogWarning("Card setup failed for Order {OrderId}. Status={Status} (raw={Raw})",
                 result.OrderId, result.Status, result.RawStatus);
             storedCard.MarkAsFailed();
             await _dbContext.SaveChangesAsync(ct);
+        }
+
+        else
+        {
+            if (result.Status == PaymentStatus.Completed)
+                _logger.LogWarning("Card setup confirmation for {OrderId} is missing a token.", result.OrderId);
+
+            return new { status = "pending" };
         }
 
         return new { status = "success" };

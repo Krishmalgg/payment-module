@@ -467,6 +467,32 @@ public class StoredCardManagementTests
         Assert.True(after.Card.IsDefault);
     }
 
+    [Theory]
+    [InlineData(PaymentStatus.Pending)]
+    [InlineData(PaymentStatus.Completed)]
+    public async Task Callback_without_a_token_leaves_the_setup_pending(PaymentStatus status)
+    {
+        var orderId = await StartSetup();
+        await using (var db = Db())
+        {
+            var handler = new CardSetupWebhookHandler(db, NullLogger<CardSetupWebhookHandler>.Instance);
+            var result = new WebhookResult(
+                SignatureValid: true,
+                EventType: WebhookEventType.CardSetup,
+                Status: status,
+                OrderId: orderId);
+            await handler.HandleAsync(result, "payhere", CancellationToken.None);
+        }
+
+        Assert.Equal("PENDING", (await Lookup(orderId))!.Status);
+        Assert.Empty(await List());
+
+        await Notify(orderId, "tok_1");
+
+        Assert.Equal("ADDED", (await Lookup(orderId))!.Status);
+        Assert.Single(await List());
+    }
+
     [Fact]
     public async Task Lookup_reports_a_failed_setup()
     {

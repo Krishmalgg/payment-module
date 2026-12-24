@@ -138,6 +138,7 @@ public class PaymentsController : ControllerBase
     /// </summary>
     [HttpGet("card-setups/{orderId}")]
     [KeepHttpStatus]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<IActionResult> GetCardSetup(
         string orderId, [FromQuery] string? customerRef, CancellationToken ct)
     {
