@@ -1,6 +1,21 @@
 # PayPal integration plan
 
-Planning stage. Keep PayHere as the default. Enable PayPal explicitly per environment and select it with `provider: "paypal"`. Start with a single merchant receiving its own payments. A platform collecting for several sellers needs a separate onboarding design.
+## Running the integration
+
+Apply the PaymentProviderReferences migration before enabling PayPal. Set the environment values below, enable PayPal and restart the API. The adapter currently accepts USD, EUR, GBP, CAD and AUD. Keep VaultEnabled false until the merchant and client support hosted fields. For checkout include userData.customerRef and a customer name with the example payload. Keep the transaction ID associated with the authenticated customer on the merchant server.
+
+The new SDK methods extend HttpTransport. Use GetGatewaysAsync for available providers. For a redirect, navigate to the returned URL. On return call CompletePaymentAsync with transactionId and customerRef from the merchant session. A pending result requires polling the existing transaction status route or waiting for notification. A verified approval webhook and the reconciliation worker can also capture an approved order. Never fulfill a pending payment.
+
+For hosted_fields, load the PayPal JS SDK with the returned clientId and components=card-fields. Use [the browser helper](./paypal-card-fields.js) with the Add Card response, DOM selectors and an authenticated merchant callback that calls CompleteCardAsync with the setup orderId and server-side customerRef. The helper returns a submit function to run after customer consent. The payment server exchanges the stored setup token. Keep signed SDK calls on the merchant server.
+
+New signed HTTP routes
+- GET /api/v1/payment-gateways
+- POST /api/v1/payments/transactions/complete with transactionId and customerRef
+- POST /api/v1/payments/card-setups/complete with orderId and customerRef
+
+The remainder describes the design and acceptance criteria. Verified event references are saved for background processing. Pending refunds with a provider reference are polled every five minutes. Sandbox acceptance is outstanding.
+
+ Keep PayHere as the default. Enable PayPal explicitly per environment and select it with `provider: "paypal"`. Start with a single merchant receiving its own payments. A platform collecting for several sellers needs a separate onboarding design.
 
 ## Gateway selection
 
@@ -12,7 +27,7 @@ The server controls which providers accept new checkouts and card setups. The ca
 | PayPal only | ["paypal"] | paypal |
 | Both | ["payhere","paypal"] | payhere or paypal |
 
-For both, set PaymentGateway__EnabledProviders__0=payhere and PaymentGateway__EnabledProviders__1=paypal. PayPal__Enabled controls whether the adapter is configured. Require every enabled provider to be configured and the default to be enabled at startup. Preserve existing deployments with a default-only policy when the list is absent.
+For both, set PaymentGateway__EnabledProviders__0=payhere and PaymentGateway__EnabledProviders__1=paypal. PayPal__Enabled controls whether the adapter is configured. Require every enabled provider to be configured and the default to be enabled at startup. Preserve existing deployments when the list is absent by allowing all registered providers.
 
 - For new checkout and Add Card, honor an explicit enabled provider. If omitted, use the server default. Reject unknown, disabled or incompatible selections before contacting a gateway. Never silently switch on failure. Return the actual provider in the response.
 - For saved cards use the issuing provider, reject conflicts and enforce the new-payment policy. Keep retries on the original provider. Refunds, capture, webhooks and reconciliation must continue on their original gateway even after it stops accepting new payments. Retain the adapter and credentials while that work remains.

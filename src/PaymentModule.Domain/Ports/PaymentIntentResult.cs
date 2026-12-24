@@ -18,5 +18,6 @@ public record PaymentIntentResult(
     PaymentStatus Status,
     string? Url,
     IReadOnlyDictionary<string, string> Fields,
-    string? ProviderReference = null
+    string? ProviderReference = null,
+    string? ProviderOrderId = null
 );

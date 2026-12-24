@@ -20,7 +20,12 @@ public interface IPaymentGatewayResolver
     /// <exception cref="Exceptions.UnknownProviderException">No adapter is registered for that name.</exception>
     IPaymentGateway Resolve(string? provider);
 
+    /// <summary>Resolves a provider permitted to accept a new payment or card setup.</summary>
+    IPaymentGateway ResolveForNewOperation(string? provider) => Resolve(provider);
+
     /// <summary>True when an adapter is registered for <paramref name="provider"/>.</summary>
+    IReadOnlyCollection<string> EnabledProviders => SupportedProviders;
+
     bool IsSupported(string? provider);
 
     /// <summary>All registered provider keys, for diagnostics and health checks.</summary>

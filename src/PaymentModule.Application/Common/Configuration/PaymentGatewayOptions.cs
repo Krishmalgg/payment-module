@@ -14,4 +14,7 @@ public class PaymentGatewayOptions
 {
     /// <summary>Provider key used when a request does not name one. Must match an adapter's Provider.</summary>
     public string Provider { get; set; } = "mock";
+
+    /// <summary>Providers available for new payments and card setups. Null preserves existing routing.</summary>
+    public string[]? EnabledProviders { get; set; }
 }

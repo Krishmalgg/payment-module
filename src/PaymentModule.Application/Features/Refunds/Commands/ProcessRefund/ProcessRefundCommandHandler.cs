@@ -192,7 +192,7 @@ public class ProcessRefundCommandHandler : IRequestHandler<ProcessRefundCommand,
         PaymentModule.Domain.ValueObjects.RefundResult providerResult;
         try
         {
-            providerResult = await gateway.RefundAsync(
+            providerResult = await gateway.RefundOperationAsync(refund.RefundId,
                 transaction.ProviderRefId!, gatewayAmount, transaction.ChargedCurrency,
                 request.Reason, cancellationToken);
         }

@@ -124,6 +124,15 @@ builder.Services.Configure<PaymentModule.Infrastructure.Configuration.PayHereOpt
     builder.Configuration.GetSection("PayHere"));
 
 builder.Services.AddSingleton<IPaymentGateway, PayHereAdapter>();
+if (builder.Configuration.GetValue<bool>("PayPal:Enabled"))
+{
+    builder.Services.Configure<PaymentModule.Infrastructure.Configuration.PayPalOptions>(
+        builder.Configuration.GetSection("PayPal"));
+    builder.Services.AddHttpClient("paypal").ConfigurePrimaryHttpMessageHandler(
+        () => new HttpClientHandler { AllowAutoRedirect = false });
+    builder.Services.AddSingleton<IPaymentGateway, PayPalAdapter>();
+    builder.Services.AddHostedService<PaymentModule.Api.PayPalRecovery>();
+}
 if (builder.Environment.IsDevelopment())
     builder.Services.AddSingleton<IPaymentGateway, MockAdapter>();
 
@@ -264,6 +273,7 @@ builder.Services.AddControllers(options =>
 builder.Services.AddOpenApi();
 
 var app = builder.Build();
+_ = app.Services.GetRequiredService<IPaymentGatewayResolver>();
 
 if (app.Configuration.GetValue("Database:MigrateOnStartup", true))
 {

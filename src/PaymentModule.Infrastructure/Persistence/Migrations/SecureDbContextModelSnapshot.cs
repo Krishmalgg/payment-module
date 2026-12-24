@@ -303,7 +303,21 @@ namespace PaymentModule.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("CustomerRef", "Provider");
 
+                    b.Property<string>("SetupReference").HasColumnType("text");
                     b.ToTable("StoredCards", (string)null);
+                });
+
+            modelBuilder.Entity("PaymentModule.Infrastructure.Gateways.Adapters.PayPalReceipt", b =>
+                {
+                    b.Property<string>("Id").HasColumnType("text");
+                    b.Property<string>("Kind").IsRequired().HasColumnType("text");
+                    b.Property<string>("ResourceId").IsRequired().HasColumnType("text");
+                    b.Property<string>("OrderId").HasColumnType("text");
+                    b.Property<DateTime?>("NextAttempt").HasColumnType("timestamp with time zone");
+                    b.Property<int>("Attempts").HasColumnType("integer");
+                    b.HasKey("Id");
+                    b.HasIndex("NextAttempt");
+                    b.ToTable("PayPalReceipts", (string)null);
                 });
 
             modelBuilder.Entity("PaymentModule.Domain.Entities.Transaction", b =>
@@ -397,6 +411,9 @@ namespace PaymentModule.Infrastructure.Persistence.Migrations
                         .IsUnique()
                         .HasDatabaseName("idx_transactions_order_id");
 
+                    b.Property<string>("ProviderOrderId").HasColumnType("text");
+                    b.Property<string>("ApprovalUrl").HasColumnType("text");
+                    b.HasIndex("ProviderOrderId");
                     b.ToTable("transactions", (string)null);
                 });
 #pragma warning restore 612, 618

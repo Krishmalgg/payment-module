@@ -58,6 +58,7 @@ public class WebhooksController : ControllerBase
         _logger.LogInformation("[Webhook] Notification received from {Provider} (expected={Expected})",
             provider, expected?.ToString() ?? "auto-detect");
 
+        if (expected != null && provider.Equals("paypal", StringComparison.OrdinalIgnoreCase)) return BadRequest();
         var payload = await ReadPayloadAsync(ct);
 
         var result = await _mediator.Send(

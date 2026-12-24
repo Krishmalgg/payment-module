@@ -42,6 +42,14 @@ public class Transaction : BaseEntity
     
     // Provider Information
     public string Provider { get; internal set; } = null!;
+    public string? ProviderOrderId { get; private set; }
+    public string? ApprovalUrl { get; private set; }
+    public void AttachOrder(string id, string? url)
+    {
+        ProviderOrderId = id;
+        ApprovalUrl = url;
+    }
+
     public string? ProviderRefId { get; internal set; }
     
     // Customer Snapshot

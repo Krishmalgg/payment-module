@@ -111,7 +111,9 @@ public class CreatePaymentIntentCommandHandler
                 TransactionId = existing.Id.ToString(),
                 OrderId = existing.OrderId,
                 Provider = gateway.Provider,
-                Action = CheckoutAction.None.ToWire(),
+                Url = status == PaymentStatus.Pending ? existing.ApprovalUrl : null,
+                Action = status == PaymentStatus.Pending && existing.ApprovalUrl != null
+                    ? CheckoutAction.Redirect.ToWire() : CheckoutAction.None.ToWire(),
                 Status = status.ToWire()
             };
         }
@@ -122,6 +124,14 @@ public class CreatePaymentIntentCommandHandler
             metadata,
             cancellationToken,
             token);
+
+        if (result.ProviderOrderId is { } remoteId)
+        {
+            transaction.AttachOrder(remoteId, result.Url);
+            if (result.Status == PaymentStatus.Completed && result.ProviderReference is { } capture)
+                transaction.MarkAsCompleted(capture, request.Amount, request.Currency);
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }
 
         if (result.Status == PaymentStatus.Failed)
         {
@@ -153,7 +163,7 @@ public class CreatePaymentIntentCommandHandler
     private IPaymentGateway ResolveGateway(string? requestedProvider, StoredCard? storedCard)
     {
         if (storedCard is null)
-            return _gateways.Resolve(requestedProvider);
+            return _gateways.ResolveForNewOperation(requestedProvider);
 
         if (string.IsNullOrWhiteSpace(requestedProvider))
             throw new ArgumentException(
@@ -165,7 +175,7 @@ public class CreatePaymentIntentCommandHandler
                 $"Stored card {storedCard.Id} was saved with {storedCard.Provider} and cannot be charged through {requestedProvider}.");
         }
 
-        return _gateways.Resolve(storedCard.Provider);
+        return _gateways.ResolveForNewOperation(storedCard.Provider);
     }
 
     /// <summary>

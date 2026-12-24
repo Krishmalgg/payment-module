@@ -139,6 +139,9 @@ public class SecureDbContext : Microsoft.EntityFrameworkCore.DbContext, IApplica
 
         // Global query filter removed for Wallet (no longer exists)
         base.OnModelCreating(modelBuilder);
+        modelBuilder.Entity<PaymentModule.Infrastructure.Gateways.Adapters.PayPalReceipt>()
+            .ToTable("PayPalReceipts").HasIndex(e => e.NextAttempt);
+        modelBuilder.Entity<PaymentModule.Domain.Entities.Transaction>().HasIndex(t => t.ProviderOrderId);
     }
 
     public override async Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)

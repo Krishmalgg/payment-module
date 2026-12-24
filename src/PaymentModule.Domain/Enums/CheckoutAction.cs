@@ -17,5 +17,6 @@ public enum CheckoutAction
     Redirect,
 
     /// <summary>Hand <c>Fields["client_secret"]</c> to the provider's client SDK. (Stripe)</summary>
+    HostedFields,
     ClientSecret
 }

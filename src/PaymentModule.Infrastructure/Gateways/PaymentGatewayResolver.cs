@@ -16,6 +16,7 @@ public class PaymentGatewayResolver : IPaymentGatewayResolver
 {
     private readonly IReadOnlyDictionary<string, IPaymentGateway> _gateways;
     private readonly string _defaultProvider;
+    private readonly HashSet<string>? _enabledProviders;
     private readonly ILogger<PaymentGatewayResolver> _logger;
 
     public PaymentGatewayResolver(
@@ -39,6 +40,14 @@ public class PaymentGatewayResolver : IPaymentGatewayResolver
 
         _gateways = map;
         _defaultProvider = options.Value.Provider;
+        if (options.Value.EnabledProviders is { } enabled)
+        {
+            _enabledProviders = new HashSet<string>(enabled, StringComparer.OrdinalIgnoreCase);
+            if (_enabledProviders.Count == 0 || _enabledProviders.Any(p => !_gateways.ContainsKey(p)))
+                throw new InvalidOperationException("PaymentGateway:EnabledProviders must contain registered providers.");
+            if (!_enabledProviders.Contains(_defaultProvider))
+                throw new InvalidOperationException("The default payment provider must be enabled for new operations.");
+        }
 
         if (_gateways.Count == 0)
             throw new InvalidOperationException("No IPaymentGateway implementations were registered.");
@@ -68,6 +77,16 @@ public class PaymentGatewayResolver : IPaymentGatewayResolver
         throw new UnknownProviderException(provider, SupportedProviders);
     }
 
+    public IReadOnlyCollection<string> EnabledProviders => _gateways.Keys.Where(k => _enabledProviders?.Contains(k) ?? true).ToArray();
+
     public bool IsSupported(string? provider) =>
         !string.IsNullOrWhiteSpace(provider) && _gateways.ContainsKey(provider);
+
+    public IPaymentGateway ResolveForNewOperation(string? provider)
+    {
+        var gateway = Resolve(provider);
+        if (_enabledProviders is not null && !_enabledProviders.Contains(gateway.Provider))
+            throw new ArgumentException($"Provider '{gateway.Provider}' is disabled for new payments.");
+        return gateway;
+    }
 }

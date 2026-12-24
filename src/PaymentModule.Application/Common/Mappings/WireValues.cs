@@ -16,6 +16,7 @@ public static class WireValues
     public static string ToWire(this CheckoutAction action) => action switch
     {
         CheckoutAction.FormPost => "form_post",
+        CheckoutAction.HostedFields => "hosted_fields",
         CheckoutAction.Redirect => "redirect",
         CheckoutAction.ClientSecret => "client_secret",
         _ => "none"

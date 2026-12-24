@@ -22,6 +22,12 @@ public interface IPaymentGateway
     /// than one refund against the same payment. Defaults to false; an adapter overrides it only
     /// once the provider's rules are confirmed.
     /// </summary>
+    bool SupportsCardSetup => true;
+
+    Task<RefundResult> RefundOperationAsync(Guid operationId, string reference, decimal? amount,
+        string currency, string description, CancellationToken ct) =>
+        RefundAsync(reference, amount, currency, description, ct);
+
     bool SupportsPartialRefunds => false;
 
     /// <summary>True if rebuilding a pending setup's checkout form does not create any provider-side operation.</summary>

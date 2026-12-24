@@ -61,16 +61,18 @@ public class AddCardCommandHandler : IRequestHandler<AddCardCommand, AddCardResp
 
     public async Task<AddCardResponse> Handle(AddCardCommand request, CancellationToken cancellationToken)
     {
-        var gateway = _gateways.Resolve(request.Provider);
+        var gateway = _gateways.ResolveForNewOperation(request.Provider);
 
         var orderId = !string.IsNullOrWhiteSpace(request.OrderId)
             ? request.OrderId
             : "CARD_" + Guid.NewGuid().ToString("N").ToUpperInvariant()[..12];
 
+        if (!gateway.SupportsCardSetup)
+            throw new ArgumentException("Card setup is disabled for this provider.");
         var existing = await _context.ExecuteStoredCardWriteAsync(
             ct => ReserveSetupAsync(request, orderId, gateway.Provider, ct), cancellationToken);
         if (existing is not null && string.IsNullOrWhiteSpace(request.Provider))
-            gateway = _gateways.Resolve(existing.Provider);
+            gateway = _gateways.ResolveForNewOperation(existing.Provider);
 
         // A PayHere form is generated locally and can be rebuilt for the same pending setup.
         // Other adapters may create a new setup remotely, so their retries poll the existing setup.

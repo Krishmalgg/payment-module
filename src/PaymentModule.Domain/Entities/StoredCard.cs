@@ -21,6 +21,8 @@ public class StoredCard : BaseEntity
     public string Provider { get; private set; } = null!;
     
     // Masked card details for display
+    public string? SetupReference { get; private set; }
+    public void AttachSetup(string reference) => SetupReference = reference;
     public string? CardHolderName { get; private set; }
     public string? CardNo { get; private set; }
     public string? CardExpiry { get; private set; }

@@ -11,6 +11,7 @@ public static class S2SSecuredPaths
 {
     private static readonly string[] Prefixes =
     [
+        "/api/v1/payment-gateways",
         "/api/v1/payments/initiate",
         "/api/v1/payments/intents",
         "/api/v1/payments/add-card",

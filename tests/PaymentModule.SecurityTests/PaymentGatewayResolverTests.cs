@@ -108,4 +108,26 @@ public class PaymentGatewayResolverTests
 
         Assert.Contains("unique", ex.Message);
     }
+
+    [Fact]
+    public void Disabled_provider_rejects_new_payments_but_remains_available_for_existing_transactions()
+    {
+        var resolver = new PaymentGatewayResolver(
+            new IPaymentGateway[] { new FakeGateway("payhere"), new FakeGateway("paypal") },
+            Options.Create(new PaymentGatewayOptions { Provider = "payhere", EnabledProviders = ["payhere"] }),
+            NullLogger<PaymentGatewayResolver>.Instance);
+
+        Assert.Equal("payhere", resolver.ResolveForNewOperation(null).Provider);
+        Assert.Throws<ArgumentException>(() => resolver.ResolveForNewOperation("paypal"));
+        Assert.Equal("paypal", resolver.Resolve("paypal").Provider);
+    }
+
+    [Fact]
+    public void Rejects_disabled_default_provider()
+    {
+        Assert.Throws<InvalidOperationException>(() => new PaymentGatewayResolver(
+            new IPaymentGateway[] { new FakeGateway("payhere"), new FakeGateway("paypal") },
+            Options.Create(new PaymentGatewayOptions { Provider = "paypal", EnabledProviders = ["payhere"] }),
+            NullLogger<PaymentGatewayResolver>.Instance));
+    }
 }
